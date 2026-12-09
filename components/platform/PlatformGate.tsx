@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { KeyRound } from "lucide-react";
@@ -11,6 +12,7 @@ import { getStoredAccessToken } from "@/lib/supabase-rest";
 type AccessState = "checking" | "allowed" | "denied";
 
 export function PlatformGate({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const [state, setState] = useState<AccessState>("checking");
   const [message, setMessage] = useState("Checking platform owner access...");
 
@@ -55,7 +57,7 @@ export function PlatformGate({ children }: { children: ReactNode }) {
           </span>
           <h2 className="mt-4 text-xl font-semibold text-ink">Verified owner account required</h2>
           <p className="mt-2 text-sm leading-6 text-slate-600">{message}</p>
-          <Link href="/platform/signin?next=/platform" className="mt-6 inline-flex min-h-11 items-center justify-center rounded-md bg-ink px-4 text-sm font-semibold text-white shadow-lift hover:bg-slate-800">
+          <Link href={`/platform/signin?next=${encodeURIComponent(pathname)}`} className="mt-6 inline-flex min-h-11 items-center justify-center rounded-md bg-ink px-4 text-sm font-semibold text-white shadow-lift hover:bg-slate-800">
             Send email sign-in link
           </Link>
         </Card>

@@ -47,16 +47,28 @@ export function getTierForStripePrice(priceId: string): SubscriptionTier | null 
 export async function stripeRequest<T>(path: string, body?: URLSearchParams, method = "POST") {
   const secretKey = process.env.STRIPE_SECRET_KEY;
   if (!secretKey?.startsWith("sk_")) return { data: null as T | null, error: "Stripe is not configured." };
+  return requestStripe<T>(secretKey, path, method, body);
+}
+
+export function stripeFinanceRead<T>(path: string) {
+  const key = process.env.STRIPE_FINANCE_READ_KEY || "";
+  if (!key.startsWith("rk_live_")) return Promise.resolve({ data: null as T | null, error: "A restricted live Stripe reporting key is required." });
+  return requestStripe<T>(key, path, "GET", undefined, "2026-11-18.endive");
+}
+
+async function requestStripe<T>(key: string, path: string, method: string, body?: URLSearchParams, version?: string) {
 
   try {
     const response = await fetch(`${stripeApi}${path}`, {
       method,
       headers: {
-        Authorization: `Bearer ${secretKey}`,
+        Authorization: `Bearer ${key}`,
+        ...(version ? { "Stripe-Version": version } : {}),
         ...(body ? { "Content-Type": "application/x-www-form-urlencoded" } : {})
       },
       body: body?.toString(),
-      cache: "no-store"
+      cache: "no-store",
+      ...(version ? { signal: AbortSignal.timeout(12000) } : {})
     });
     const data = await response.json() as T & { error?: { message?: string } };
     if (!response.ok) return { data: null as T | null, error: data.error?.message || "Stripe rejected the request." };

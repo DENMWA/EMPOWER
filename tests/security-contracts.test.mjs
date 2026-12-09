@@ -676,7 +676,7 @@ test("developer console email-link access remains owner restricted, with MFA sup
   assert.match(auth, /\/otp\?redirect_to=/);
   assert.match(platformSignIn, /Send sign-in link/);
   assert.match(platformSignIn, /consumeAuthRedirectSession/);
-  assert.match(platformGate, /\/platform\/signin\?next=\/platform/);
+  assert.match(platformGate, /\/platform\/signin\?next=\$\{encodeURIComponent\(pathname\)\}/);
   assert.match(serverAccess, /PLATFORM_OWNER_EMAILS/);
   assert.doesNotMatch(serverAccess, /mode === "platform" && context\.aal !== "aal2"/);
   assert.match(auth, /\/factors/);

@@ -1,0 +1,15 @@
+[
+  {
+    "kind": "expense",
+    "service": "Supabase",
+    "ref": "REPLACE-WITH-INVOICE-REFERENCE",
+    "date": "2026-12-01",
+    "periodEnd": "2026-12-31",
+    "currency": "USD",
+    "amount": 10000,
+    "allocation": "shared",
+    "shareBps": 2500,
+    "matchingKey": "REPLACE-WITH-MATCHING-KEY",
+    "evidence": "Replace this example with the actual invoice, allocation and FX evidence."
+  }
+]

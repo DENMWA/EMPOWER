@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
@@ -261,6 +262,7 @@ function LivePlatformDataPending() {
           <Card className="p-3">
             <div className="flex gap-2 overflow-x-auto" role="tablist" aria-label="Platform console areas">
               {consoleAreas.map((area) => <button key={area.id} type="button" role="tab" aria-selected={activeArea === area.id} onClick={() => { setActiveArea(area.id); window.history.replaceState(null, "", `#${area.id}`); }} className={cn("min-h-10 shrink-0 rounded-md px-3 text-sm font-semibold", activeArea === area.id ? "bg-teal-800 text-white" : "bg-slate-100 text-slate-700 hover:bg-teal-50")}>{area.title}</button>)}
+              <Link href="/platform/finance" className="inline-flex min-h-10 shrink-0 items-center rounded-md bg-slate-100 px-3 text-sm font-semibold text-slate-700 hover:bg-teal-50">Finance</Link>
               <button type="button" onClick={refresh} className="ml-auto min-h-10 shrink-0 rounded-md border border-slate-300 px-3 text-sm font-semibold text-ink">Refresh</button>
             </div>
           </Card>
