@@ -78,7 +78,7 @@ export function FinanceWorkspace() {
 
   return (
     <>
-      <PageHeader compact title="Finance" actions={
+      <PageHeader title="Finance" actions={
         <>
           <button type="button" className={plainButton} disabled={busy} onClick={() => void write({ action: "sync" })}><RefreshCw size={16} aria-hidden="true" /> Sync Stripe</button>
           <button type="button" className={plainButton} onClick={() => { setEditor(null); setImporting(true); }}><Upload size={16} aria-hidden="true" /> Import</button>
