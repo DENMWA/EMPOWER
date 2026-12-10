@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { verifyServerAccess } from "@/lib/security/server-access";
+import { buildAccountantCsv } from "@/lib/finance/accountant-csv";
 import { financeDate, monthRange, parseManualRecord, validDate, validRange } from "@/lib/finance/model";
 import { buildFinanceReport } from "@/lib/finance/report";
 import { readFinanceStore, saveFinanceRecords, syncStripeFinance } from "@/lib/finance/store";
@@ -23,6 +24,16 @@ export async function GET(request: Request) {
     const store = await readFinanceStore();
     const snapshot = store.snapshot ?? null;
     const report = buildFinanceReport({ start, end }, today, snapshot, store.records, store.error);
+    if (params.get("format") === "csv") {
+      return new Response(buildAccountantCsv({ ...report, range: { start, end }, today }), {
+        headers: {
+          ...headers,
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="empowernotes-finance-${start}-to-${end}.csv"`,
+          "X-Content-Type-Options": "nosniff",
+        }
+      });
+    }
     const trends = buildFinanceReport({ start: chartStart, end }, today, snapshot, store.records).months;
     return NextResponse.json({ ...report, range: { start, end }, today, trends, lastAttempt: store.attempted_at ?? null }, { headers });
   } catch (cause) {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowRight, Plus, RefreshCw, Upload } from "lucide-react";
+import { ArrowRight, Download, Plus, RefreshCw, Upload } from "lucide-react";
 import { Card, PageHeader, Section, StatusBadge } from "@/components/ui";
 import { getAuthenticatedApiHeaders } from "@/lib/supabase-auth";
 import { aud, expenseAmounts, financeDate, monthRange, payerReference, type DateRange, type ManualRecord } from "@/lib/finance/model";
@@ -24,6 +24,7 @@ export function FinanceWorkspace() {
   const [editor, setEditor] = useState<Partial<ManualRecord> | null>(null);
   const [importing, setImporting] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -76,10 +77,35 @@ export function FinanceWorkspace() {
     window.requestAnimationFrame(() => document.getElementById("finance-editor")?.scrollIntoView());
   }
 
+  async function downloadReport() {
+    if (!data || exporting) return;
+    const { start, end } = data.range;
+    setExporting(true);
+    setMessage("");
+    try {
+      const params = new URLSearchParams({ start, end, format: "csv" });
+      const response = await fetch(`/api/platform/finance?${params}`, { headers: getAuthenticatedApiHeaders(), cache: "no-store" });
+      if (!response.ok || !response.headers.get("Content-Type")?.startsWith("text/csv")) throw new Error("Finance report could not be downloaded. Sign in again if your session has expired.");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `empowernotes-finance-${start}-to-${end}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : "Finance report could not be downloaded.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <>
       <PageHeader title="Finance" actions={
         <>
+          <button type="button" className={plainButton} disabled={!data || busy || exporting} aria-busy={exporting} onClick={() => void downloadReport()}><Download size={16} aria-hidden="true" /> Download report</button>
           <button type="button" className={plainButton} disabled={busy} onClick={() => void write({ action: "sync" })}><RefreshCw size={16} aria-hidden="true" /> Sync Stripe</button>
           <button type="button" className={plainButton} onClick={() => { setEditor(null); setImporting(true); }}><Upload size={16} aria-hidden="true" /> Import</button>
           <button type="button" className={primaryButton} onClick={() => { setImporting(false); setEditor({}); }}><Plus size={17} aria-hidden="true" /> Add record</button>

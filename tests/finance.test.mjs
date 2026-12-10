@@ -22,6 +22,7 @@ function load(name) {
 
 const { financeDate, monthRange, parseManualRecord, expenseAmounts, parseMinor, recordKey } = load("lib/finance/model");
 const { buildFinanceReport } = load("lib/finance/report");
+const { buildAccountantCsv } = load("lib/finance/accountant-csv");
 const range = { start: "2026-12-01", end: "2026-12-31" };
 const today = "2026-12-09";
 const paidInvoice = { id: "in_practice", payer: "cus_external", date: "2026-12-01", amount: 12999, currency: "AUD", gst: 1182, category: "Subscription", recurring: true, status: "paid" };
@@ -33,6 +34,28 @@ const manual = (kind, fields = {}) => ({ service: "Stripe", ref: "reference", da
 const classified = (ref, classification) => manual("classification", { ref, classification });
 const external = classified("cus_external", "external");
 const run = (data, items = [], error) => buildFinanceReport(range, today, data, items, error);
+
+test("accountant export keeps amounts, GST, allocations and cash coverage separate", () => {
+  const shared = { ...parseManualRecord(manual("expense", { service: "Supabase", ref: "Supabase December", periodEnd: range.end,
+    amount: 2000, currency: "USD", gst: 200, fx: "1.5", allocation: "shared", shareBps: 5000 })), ref: 'Bill, "December"' };
+  const ignored = parseManualRecord(manual("expense", { service: "Other", ref: "Personal ChatGPT", periodEnd: range.end,
+    amount: 8000, currency: "AUD", allocation: "excluded" }));
+  const budget = parseManualRecord(manual("budget", { ...shared, kind: "budget", ref: "Private budget" }));
+  const hostile = parseManualRecord(manual("expense", { ...shared, ref: "2nd expense" }));
+  const data = run(snapshot(), [classified("cus_external", "internal"), shared, ignored, budget]);
+  data.rows.push({ id: "unsafe", date: range.start, kind: "Expense", service: "\t=HYPERLINK(1)", source: "Manual", amount: -100, gst: null, groups: ["cost"], manual: hostile });
+  const csv = buildAccountantCsv({ ...data, range, today });
+  assert.match(csv, /^\uFEFF"EmpowerNotes/);
+  assert.match(csv, /"External revenue \(ex GST\)",0,"Confirmed"/);
+  assert.match(csv, /"Operating costs per dashboard",16\.94,"Incomplete/);
+  assert.match(csv, /"Known cost GST",1\.5,/);
+  assert.match(csv, /"Net cash movement",,"Incomplete/);
+  assert.match(csv, /"Bill, ""December""",,"Ex GST[^\r\n]+"USD",20,2,50,"1\.5",,"Bank posting unconfirmed",30,15/);
+  assert.match(csv, /"Transfer; not revenue",126\.55/);
+  assert.match(csv, /"Payment collected","Stripe","Stripe","txn_charge","internal"/);
+  assert.match(csv, /"'\t=HYPERLINK\(1\)"[^\r\n]+,-1,,/);
+  assert.doesNotMatch(csv, /Personal ChatGPT|Private budget|cus_external/);
+});
 
 test("Sydney months roll over independently of UTC, including daylight saving", () => {
   assert.equal(financeDate(new Date("2026-11-30T13:00:00Z")), "2026-12-01");
@@ -152,6 +175,33 @@ test("finance storage and routes keep writes owner-audited and deny unauthorised
   assert.match(page, /<PlatformGate>/);
   const response = await load("app/api/cron/platform-finance/route").GET(new Request("http://localhost/api/cron/platform-finance"));
   assert.equal(response.status, 401);
+});
+
+test("finance CSV uses the platform guard before reading or returning any report data", async (t) => {
+  const access = load("lib/security/server-access");
+  const store = load("lib/finance/store");
+  const { GET } = load("app/api/platform/finance/route");
+  let status = 401;
+  t.mock.method(access, "verifyServerAccess", async (_request, mode) => {
+    assert.equal(mode, "platform");
+    return { allowed: status === 200, status, reason: "Fixture access denied" };
+  });
+  const read = t.mock.method(store, "readFinanceStore", async () => ({ records: [], snapshot: null }));
+  const request = new Request("http://localhost/api/platform/finance?format=csv&start=2025-11-01&end=2025-11-30");
+  for (const denied of [401, 403]) {
+    status = denied;
+    const response = await GET(request);
+    assert.equal(response.status, denied);
+    assert.match(response.headers.get("content-type"), /^application\/json/);
+  }
+  assert.equal(read.mock.callCount(), 0);
+  status = 200;
+  const response = await GET(request);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.match(response.headers.get("content-type"), /^text\/csv/);
+  assert.match(response.headers.get("content-disposition"), /empowernotes-finance-2025-11-01-to-2025-11-30\.csv/);
+  assert.match(await response.text(), /Stripe sync has no recorded data/);
 });
 
 test("Stripe sync uses only GET and only the configured live account, and excludes test invoices and charges", async (t) => {
