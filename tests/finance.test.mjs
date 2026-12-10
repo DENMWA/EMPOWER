@@ -23,6 +23,7 @@ function load(name) {
 const { financeDate, monthRange, parseManualRecord, expenseAmounts, parseMinor, recordKey } = load("lib/finance/model");
 const { buildFinanceReport } = load("lib/finance/report");
 const { buildAccountantCsv } = load("lib/finance/accountant-csv");
+const { buildAccountantPdf } = load("lib/finance/accountant-pdf");
 const range = { start: "2026-12-01", end: "2026-12-31" };
 const today = "2026-12-09";
 const paidInvoice = { id: "in_practice", payer: "cus_external", date: "2026-12-01", amount: 12999, currency: "AUD", gst: 1182, category: "Subscription", recurring: true, status: "paid" };
@@ -55,6 +56,29 @@ test("accountant export keeps amounts, GST, allocations and cash coverage separa
   assert.match(csv, /"Payment collected","Stripe","Stripe","txn_charge","internal"/);
   assert.match(csv, /"'\t=HYPERLINK\(1\)"[^\r\n]+,-1,,/);
   assert.doesNotMatch(csv, /Personal ChatGPT|Private budget|cus_external/);
+});
+
+test("accountant PDF shares report figures and repeats its branding when reconciliation spans pages", () => {
+  const normal = { ...run(snapshot(), [external]), range, today };
+  const pdf = Buffer.from(buildAccountantPdf(normal)).toString("ascii");
+  assert.match(pdf, /^%PDF-1\.4/);
+  assert.match(pdf, /\(Finance report\)/);
+  assert.match(pdf, /\(1 Dec 2026 to 31 Dec 2026 \| Australia\/Sydney \| As at 9 Dec 2026\)/);
+  assert.match(pdf, /\(\$118\.17\)/);
+  assert.match(pdf, /\(Sales: \$11\.82\)/);
+  assert.match(pdf, /\(Pending\)/);
+  assert.match(pdf, /\(Stripe deposits are transfers, not revenue\./);
+  assert.doesNotMatch(pdf, /cus_external|txn_charge|po_december/);
+  const internal = Buffer.from(buildAccountantPdf({ ...run(snapshot(), [classified("cus_external", "internal")]), range, today })).toString("ascii");
+  assert.match(internal, /\(\$0\.00\)/);
+  assert.doesNotMatch(internal, /\$118\.17|\$129\.99/);
+  const issues = Array.from({ length: 35 }, (_, n) => `Reconciliation issue ${n} (unconfirmed) ` + "supplier evidence ".repeat(8));
+  const multi = Buffer.from(buildAccountantPdf({ ...normal, issues })).toString("ascii");
+  const count = [...multi.matchAll(/\/Type \/Page\b/g)].length;
+  assert.ok(count > 2);
+  assert.equal([...multi.matchAll(/\(EmpowerNotes\)/g)].length - 1, count);
+  assert.match(multi, /Reconciliation issue 34 \\\(unconfirmed\\\)/);
+  assert.ok(multi.includes(`(Page ${count} of ${count})`));
 });
 
 test("Sydney months roll over independently of UTC, including daylight saving", () => {
@@ -177,7 +201,7 @@ test("finance storage and routes keep writes owner-audited and deny unauthorised
   assert.equal(response.status, 401);
 });
 
-test("finance CSV uses the platform guard before reading or returning any report data", async (t) => {
+test("finance exports use the platform guard before reading or returning any report data", async (t) => {
   const access = load("lib/security/server-access");
   const store = load("lib/finance/store");
   const { GET } = load("app/api/platform/finance/route");
@@ -187,21 +211,29 @@ test("finance CSV uses the platform guard before reading or returning any report
     return { allowed: status === 200, status, reason: "Fixture access denied" };
   });
   const read = t.mock.method(store, "readFinanceStore", async () => ({ records: [], snapshot: null }));
-  const request = new Request("http://localhost/api/platform/finance?format=csv&start=2025-11-01&end=2025-11-30");
+  const request = (format) => new Request(`http://localhost/api/platform/finance?format=${format}&start=2025-11-01&end=2025-11-30`);
   for (const denied of [401, 403]) {
     status = denied;
-    const response = await GET(request);
-    assert.equal(response.status, denied);
-    assert.match(response.headers.get("content-type"), /^application\/json/);
+    for (const format of ["csv", "pdf"]) {
+      const response = await GET(request(format));
+      assert.equal(response.status, denied);
+      assert.match(response.headers.get("content-type"), /^application\/json/);
+    }
   }
   assert.equal(read.mock.callCount(), 0);
   status = 200;
-  const response = await GET(request);
+  const response = await GET(request("csv"));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.match(response.headers.get("content-type"), /^text\/csv/);
   assert.match(response.headers.get("content-disposition"), /empowernotes-finance-2025-11-01-to-2025-11-30\.csv/);
   assert.match(await response.text(), /Stripe sync has no recorded data/);
+  const pdf = await GET(request("pdf"));
+  assert.equal(pdf.status, 200);
+  assert.equal(pdf.headers.get("cache-control"), "private, no-store");
+  assert.equal(pdf.headers.get("content-type"), "application/pdf");
+  assert.match(pdf.headers.get("content-disposition"), /empowernotes-finance-2025-11-01-to-2025-11-30\.pdf/);
+  assert.match(await pdf.text(), /^%PDF-1\.4/);
 });
 
 test("Stripe sync uses only GET and only the configured live account, and excludes test invoices and charges", async (t) => {

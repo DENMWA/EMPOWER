@@ -103,7 +103,7 @@ export function wrapPdfText(value: string, maxCharacters: number) {
   return lines;
 }
 
-function assemblePdf(pages: string[][], invoiceDate: string, logo: PdfImage | null) {
+export function assemblePdf(pages: string[][], invoiceDate: string, logo: PdfImage | null = null) {
   const objects: string[] = [];
   const addObject = (content: string) => { objects.push(content); return objects.length; };
   const catalogId = addObject("");

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { verifyServerAccess } from "@/lib/security/server-access";
 import { buildAccountantCsv } from "@/lib/finance/accountant-csv";
+import { buildAccountantPdf } from "@/lib/finance/accountant-pdf";
 import { financeDate, monthRange, parseManualRecord, validDate, validRange } from "@/lib/finance/model";
 import { buildFinanceReport } from "@/lib/finance/report";
 import { readFinanceStore, saveFinanceRecords, syncStripeFinance } from "@/lib/finance/store";
@@ -24,12 +25,14 @@ export async function GET(request: Request) {
     const store = await readFinanceStore();
     const snapshot = store.snapshot ?? null;
     const report = buildFinanceReport({ start, end }, today, snapshot, store.records, store.error);
-    if (params.get("format") === "csv") {
-      return new Response(buildAccountantCsv({ ...report, range: { start, end }, today }), {
+    const format = params.get("format");
+    if (format === "csv" || format === "pdf") {
+      const exportReport = { ...report, range: { start, end }, today };
+      return new Response(format === "pdf" ? buildAccountantPdf(exportReport) : buildAccountantCsv(exportReport), {
         headers: {
           ...headers,
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="empowernotes-finance-${start}-to-${end}.csv"`,
+          "Content-Type": format === "pdf" ? "application/pdf" : "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="empowernotes-finance-${start}-to-${end}.${format}"`,
           "X-Content-Type-Options": "nosniff",
         }
       });

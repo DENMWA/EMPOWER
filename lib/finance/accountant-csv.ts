@@ -2,7 +2,7 @@ import { expenseAmounts, minorDigits, type DateRange } from "./model";
 import type { FinanceReport, FinanceRow } from "./report";
 
 type Cell = string | number | null | undefined;
-type ExportReport = FinanceReport & { range: DateRange; today: string };
+export type ExportReport = FinanceReport & { range: DateRange; today: string };
 
 function cell(value: Cell) {
   if (value == null) return "";
@@ -19,7 +19,7 @@ function original(amount: number | undefined, currency: string | undefined) {
   return amount === undefined || !currency ? null : amount / 10 ** minorDigits(currency);
 }
 
-function known(amount: number, complete: boolean) {
+export function known(amount: number, complete: boolean) {
   return amount !== 0 || complete ? aud(amount) : null;
 }
 

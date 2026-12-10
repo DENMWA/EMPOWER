@@ -19,7 +19,7 @@ Open **Developer Admin > Finance** at `/platform/finance`. The page and API requ
 
 Select **Import** for the JSON template. Enter monetary amounts as integer minor units for the stated currency. `aud` uses AUD cents. `shareBps` uses hundredths of a percentage point. Reimporting the same source record is safe. Updating its values creates an audit entry. Stripe reports replace matching imports where the original object ID agrees. For a manually imported collection recorded as a PaymentIntent or InvoicePayment, use the charge reference in `matchingKey` to match the Stripe balance transaction.
 
-Select a date range and choose **Download report** for an accountant CSV. It includes operating and cash totals, known GST, supplier allocations, source references and reconciliation gaps. The export uses the same access checks and calculations as Finance. Excluded expenses and planning estimates are omitted; source rows can describe different views of the same transaction and should not be added together. Keep the original invoices and bank statements alongside the report. It is supporting material, not a tax return or BAS.
+Select a date range and choose **Download PDF** for a branded A4 summary of operating and cash totals, known GST, costs by service and reconciliation gaps. Choose **Export CSV** for detailed source records, including supplier shares, FX and settlement status. Both exports use the same access checks and calculations as Finance. Excluded expenses and planning estimates are omitted; CSV source rows can describe different views of the same transaction and should not be added together. Keep the original invoices and bank statements alongside the report. It is supporting material, not a tax return or BAS.
 
 ## Local browser check
 
