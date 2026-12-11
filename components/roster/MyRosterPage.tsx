@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock3, List, MapPin, PlayCircle } from "lucide-react";
 import { Card, PageHeader, Section, StatusBadge } from "@/components/ui";
 import { WeeklyAvailabilityGrid } from "@/components/roster/WeeklyAvailabilityGrid";
+import { SmartFillStaff } from "@/components/roster/SmartFill";
 import { getActualShiftHours, getShiftDurationHours, getShiftSignOffStatus, type ShiftSignOffStatus } from "@/lib/roster";
 import { saveWeeklyAvailabilityGrid, type WeeklyGridEntry } from "@/lib/roster-intelligence-cloud";
 import { getStoredAccessToken } from "@/lib/supabase-rest";
@@ -13,7 +14,7 @@ type Period = "week" | "fortnight" | "month";
 type View = "calendar" | "list";
 type PersonalShift = { id:string;participantId:string;participantName:string;supportType:string;location:string;shiftDate:string;startTime:string;endTime:string;shiftInstructions:string;staffingRatio:string;status:string;noteRequired:boolean;noteCompleted:boolean;actualStartTime?:string;actualEndTime?:string;shiftSignOffStatus?:ShiftSignOffStatus;shiftSignOffNote?:string };
 
-export function MyRosterPage() {
+export function MyRosterPage({ showCover = false }: { showCover?: boolean }) {
   const [period, setPeriod] = useState<Period>("week");
   const [view, setView] = useState<View>("calendar");
   const [anchor, setAnchor] = useState(todayKey());
@@ -22,6 +23,7 @@ export function MyRosterPage() {
   const [savingShiftId, setSavingShiftId] = useState("");
   const [message, setMessage] = useState("");
   const [state, setState] = useState<"loading"|"ready"|"error">("loading");
+  const [coverRefresh, setCoverRefresh] = useState(0);
   const [myAvailability, setMyAvailability] = useState<{ staffInviteId: string; entries: WeeklyGridEntry[] } | null>(null);
   const range = useMemo(() => periodRange(period, anchor), [period, anchor]);
 
@@ -42,7 +44,7 @@ export function MyRosterPage() {
       .then(async (response) => ({ response, result: await response.json() as { shifts?: PersonalShift[] } }))
       .then(({ response, result }) => { if (!response.ok) throw new Error(); setShifts(result.shifts || []); setMessage(""); setState("ready"); })
       .catch(() => { setShifts([]); setState("error"); });
-  }, [range.from, range.to]);
+  }, [range.from, range.to, coverRefresh]);
 
   const scheduledHours = shifts.filter((shift) => !["Cancelled", "No Show"].includes(shift.status)).reduce((total, shift) => total + getShiftDurationHours(shift.startTime, shift.endTime), 0);
   const actualHours = shifts.filter((shift) => shift.actualStartTime && shift.actualEndTime).reduce((total, shift) => total + getActualShiftHours(shift), 0);
@@ -75,6 +77,7 @@ export function MyRosterPage() {
   return <>
     <PageHeader eyebrow="My schedule" title="My Roster" description="Your assigned shifts, hours and service locations." actions={<StatusBadge label={`${shifts.length} shifts`} tone="blue" />} />
     <Section className="space-y-5">
+      <SmartFillStaff showCover={showCover} onBooked={() => setCoverRefresh((value) => value + 1)} />
       <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between">
         <div className="grid grid-cols-3 rounded-md bg-slate-100 p-1" aria-label="Roster period">
           <PeriodButton label="Week" active={period === "week"} onClick={() => setPeriod("week")} />

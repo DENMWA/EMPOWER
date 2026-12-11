@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { BrainCircuit, Mail, Sparkles } from "lucide-react";
+import { BrainCircuit, Sparkles } from "lucide-react";
 import { Card } from "@/components/ui";
 import { AvailabilityDocumentWorkflow } from "@/components/roster/AvailabilityDocumentWorkflow";
 import { StaffAvailabilityMap } from "@/components/roster/StaffAvailabilityMap";
@@ -10,7 +10,6 @@ import { loadStaffAvailability, saveWeeklyAvailabilityGrid } from "@/lib/roster-
 import { recommendStaffForShift, type StaffAvailability } from "@/lib/roster-intelligence";
 import type { RosterShift } from "@/lib/roster";
 import { getTenantStaffInvites, isStaffActiveForRostering, type StaffRecord } from "@/lib/staff-records";
-import { getStoredAccessToken } from "@/lib/supabase-rest";
 
 export function RosterIntelligencePanel({
   shifts,
@@ -31,7 +30,6 @@ export function RosterIntelligencePanel({
   const [selectedShiftId, setSelectedShiftId] = useState("");
   const [reassigning, setReassigning] = useState(false);
   const [message, setMessage] = useState("Loading availability...");
-  const [offering, setOffering] = useState("");
 
   useEffect(() => {
     Promise.all([getTenantStaffInvites(), loadStaffAvailability()]).then(([workers, result]) => {
@@ -72,19 +70,6 @@ export function RosterIntelligencePanel({
     }
   }, [candidateShifts, replacementShiftId]);
 
-  async function sendOffer(recommendation: { staffId: string; staffName: string }) {
-    if (!selectedShift) return;
-    setOffering(recommendation.staffId);
-    const token = getStoredAccessToken();
-    const response = await fetch("/api/roster/replacement-offers", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ shiftId: selectedShift.id, staffInviteId: recommendation.staffId })
-    });
-    const result = await response.json() as { error?: string };
-    setMessage(response.ok ? `Offer sent to ${recommendation.staffName}.` : result.error || "Offer could not be sent.");
-    setOffering("");
-  }
 
   return (
     <details id="roster-intelligence-panel" className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
@@ -171,7 +156,7 @@ export function RosterIntelligencePanel({
           <button type="button" disabled className="min-h-10 rounded-md bg-ink px-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">Assign</button>
         ) : (
           <button type="button" onClick={() => { if (window.confirm(`${item.staffName}'s availability doesn't confirm coverage for this shift. Assign anyway?`)) { onAssign(selectedShift.id, { id: item.staffId, name: item.staffName }); setReassigning(false); } }} className="min-h-10 rounded-md border border-amber-400 bg-amber-50 px-3 text-sm font-semibold text-amber-900 hover:bg-amber-100">Assign anyway</button>
-        )}<button type="button" disabled={!item.eligible || offering === item.staffId} onClick={() => sendOffer(item)} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-ink disabled:opacity-40"><Mail size={16} />Send Y/N offer</button></div></div>)}</div>
+        )}</div></div>)}</div>
         ) : null}
         <p className="mt-4 text-xs leading-5 text-slate-500">&quot;Assign anyway&quot; is available when availability just hasn&apos;t been confirmed on file. It&apos;s not offered for suspended access, staff marked unavailable, or a conflicting shift — those require resolving the underlying issue first.</p>
         <p className="mt-1 text-xs leading-5 text-slate-500">Recommendations are advisory. Managers remain responsible for suitability, award conditions, fatigue and final publication.</p>

@@ -14,7 +14,8 @@ export function RosterShiftModal({
   onCancelShift,
   onMarkVacant,
   onApproveSignOff,
-  onRequestReplacement
+  onRequestReplacement,
+  smartFill
 }: {
   shift: RosterShift | null;
   onClose: () => void;
@@ -24,6 +25,7 @@ export function RosterShiftModal({
   onMarkVacant: (shiftId: string) => void;
   onApproveSignOff: (shiftId: string) => void;
   onRequestReplacement: (shiftId: string) => void;
+  smartFill?: React.ReactNode;
 }) {
   if (!shift) return null;
 
@@ -93,16 +95,17 @@ export function RosterShiftModal({
             </div>
           </div>
 
+          {smartFill}
           <div className="mt-6 flex flex-wrap justify-end gap-3">
             {signOffStatus === "Finished" ? <button type="button" onClick={() => onApproveSignOff(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-4 text-sm font-semibold text-emerald-900 hover:bg-emerald-100">
               <CheckCircle2 size={18} aria-hidden="true" />Approve actual hours
             </button> : null}
-            <button type="button" onClick={() => onRequestReplacement(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-4 text-sm font-semibold text-sky-900 hover:bg-sky-100">
+            {!smartFill ? <button type="button" onClick={() => onRequestReplacement(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-4 text-sm font-semibold text-sky-900 hover:bg-sky-100">
               <Send size={18} aria-hidden="true" />Find replacement
-            </button>
-            <button type="button" onClick={() => onMarkVacant(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-950 hover:bg-amber-100">
+            </button> : null}
+            {!smartFill ? <button type="button" onClick={() => onMarkVacant(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-950 hover:bg-amber-100">
               <UserX size={18} aria-hidden="true" />Mark vacant
-            </button>
+            </button> : null}
             <button type="button" onClick={() => onCancelShift(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-red-300 bg-red-50 px-4 text-sm font-semibold text-red-900 hover:bg-red-100">
               <X size={18} aria-hidden="true" />Cancel shift
             </button>

@@ -10,6 +10,7 @@ import { RosterFilters } from "@/components/roster/RosterFilters";
 import { RosterPlanningOverview } from "@/components/roster/RosterPlanningOverview";
 import { RosterIntelligencePanel } from "@/components/roster/RosterIntelligencePanel";
 import { RosterShiftModal } from "@/components/roster/RosterShiftModal";
+import { SmartFillBatch, SmartFillDrawer, useSmartFill } from "@/components/roster/SmartFill";
 import { RosterStatusReports } from "@/components/roster/RosterStatusReports";
 import { RosterWeekView } from "@/components/roster/RosterWeekView";
 import { Card, PageHeader, Section } from "@/components/ui";
@@ -57,6 +58,15 @@ export function RosterPage() {
   const [rosteringMode, setRosteringModeState] = useState<RosteringMode>("built-in");
   const [organisationProfile, setOrganisationProfile] = useState<OrganisationProfile>(defaultOrganisationProfile);
   const [coverageStats, setCoverageStats] = useState({ uncovered: 0, ready: 0 });
+  const cover = useSmartFill();
+
+  function refreshCoverRoster() {
+    void loadTenantRosterShifts().then((result) => {
+      if (result.error) { setSyncMessage(result.error); return; }
+      setShifts(result.shifts);
+      setActiveShift((current) => current ? result.shifts.find((shift) => shift.id === current.id) ?? null : null);
+    }).catch(() => setSyncMessage("Refresh the roster to see the saved cover."));
+  }
 
   useEffect(() => {
     Promise.all([loadTenantRosterShifts(), getTenantStaffInvites(), getTenantClients()]).then(([result, staff, clients]) => {
@@ -248,6 +258,11 @@ export function RosterPage() {
   }
 
   function assignRecommendedWorker(shiftId: string, worker: { id: string; name: string }) {
+    if (cover.data?.houseId && shifts.find((shift) => shift.id === shiftId)?.serviceLocationId === cover.data.houseId) {
+      setActiveShift(shifts.find((shift) => shift.id === shiftId) ?? null);
+      setSyncMessage("Open a worker slot in Smart Fill before booking cover.");
+      return;
+    }
     const updatedShifts = shifts.map((shift) => shift.id === shiftId ? {
       ...shift,
       workerId: worker.id,
@@ -517,6 +532,7 @@ export function RosterPage() {
         )}
       </Section>
 
+      {rosteringMode === "built-in" && cover.data ? <Section><SmartFillBatch cover={cover} /></Section> : null}
       <RosterShiftModal
         shift={activeShift}
         onClose={() => setActiveShift(null)}
@@ -524,6 +540,8 @@ export function RosterPage() {
         onNoteCompleted={(shiftId) => updateActive(markRosterShiftNoteCompleted(shifts, shiftId), shiftId)}
         onCancelShift={(shiftId) => updateActive(markRosterShiftCancelled(shifts, shiftId), shiftId)}
         onMarkVacant={(shiftId) => updateActive(markRosterShiftVacant(shifts, shiftId), shiftId)}
+        smartFill={activeShift && cover.data?.houseId && activeShift.serviceLocationId === cover.data.houseId
+          ? <SmartFillDrawer key={activeShift.id} shift={activeShift} cover={cover} refresh={refreshCoverRoster} /> : null}
         onApproveSignOff={(shiftId) => updateActive(approveRosterShift(shifts, shiftId), shiftId)}
         onRequestReplacement={startReplacementWorkflow}
       />

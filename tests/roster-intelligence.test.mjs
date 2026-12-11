@@ -142,24 +142,18 @@ test("vacant roster shifts are supported by the database save function", async (
   assert.match(sql, /jsonb_array_elements\(coalesce\(roster_assignments, '\[\]'::jsonb\)\)/);
 });
 
-test("replacement offers are expiring, single-use and omit client information", async () => {
+test("legacy replacement offers cannot change roster assignments", async () => {
   const [send, respond, sql] = await Promise.all([
     source("app/api/roster/replacement-offers/route.ts"),
     source("app/api/roster/replacement-offers/respond/route.ts"),
-    source("supabase/roster-intelligence.sql")
+    source("supabase/roster-smart-fill.sql")
   ]);
-  assert.match(send, /randomBytes\(32\)/);
-  assert.match(send, /10 \* 60 \* 1000/);
-  assert.match(send, /No client or clinical information/);
-  assert.doesNotMatch(send, /participantName|diagnos|progress.note/i);
-  assert.match(respond, /status=eq\.pending/);
-  assert.match(respond, /now conflicts with another assignment/);
-  assert.match(respond, /export async function POST/);
-  assert.match(respond, /The roster will not change until you submit/);
-  assert.doesNotMatch(send, /answer=yes|answer=no/);
-  assert.match(sql, /token_hash text not null unique/);
+  assert.match(send, /410/);
+  assert.match(respond, /410/);
+  assert.match(respond, /export const POST = GET/);
+  assert.doesNotMatch(send + respond, /fetch\(|shift_staff/);
+  assert.match(sql, /smart_fill_book/);
   assert.match(sql, /enable row level security/);
-  assert.match(sql, /current_user_organisation_id/);
 });
 
 test("availability writes derive tenant authority in the database", async () => {
