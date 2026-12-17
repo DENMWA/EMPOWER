@@ -7,6 +7,7 @@ export type ShiftSignOffStatus = "Not started" | "Started" | "Finished" | "Appro
 
 export type RosterShift = {
   id: string;
+  rosterSeriesId?: string;
   participantId: string;
   participantName: string;
   participantPhotoPath?: string;
