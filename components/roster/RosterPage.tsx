@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Download, Upload } from "lucide-react";
+import { XeroPayrollPanel } from "@/components/admin/XeroPayrollPanel";
 import { CreateRosterShiftModal } from "@/components/roster/CreateRosterShiftModal";
 import { EmployeeColourLegend } from "@/components/roster/EmployeeColourLegend";
 import { RosterDayView } from "@/components/roster/RosterDayView";
@@ -38,7 +39,9 @@ import { getRosteringMode, rosteringModeOptions, type RosteringMode } from "@/li
 import { getTenantStaffInvites, isStaffActiveForRostering } from "@/lib/staff-records";
 import { defaultOrganisationProfile, getTenantOrganisationProfile, type OrganisationProfile } from "@/lib/organisation-profile";
 
-export function RosterPage() {
+export function RosterPage({ initialView = "calendar" }: { initialView?: "calendar" | "timesheets" }) {
+  const [workspaceView, setWorkspaceView] = useState(initialView);
+  const [timesheetsOpened, setTimesheetsOpened] = useState(initialView === "timesheets");
   const [view, setView] = useState<RosterPlanningView>("week");
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
   const [planningOffsetWeeks, setPlanningOffsetWeeks] = useState(0);
@@ -303,11 +306,7 @@ export function RosterPage() {
       <PageHeader
         eyebrow="Admin"
         title="Roster"
-        actions={<>
-          <Link href="/admin/scheduling/timesheets" className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink hover:border-teal-400">
-            <ClipboardList size={17} aria-hidden="true" />Timesheets
-          </Link>
-          {rosteringMode === "imported" ? (
+        actions={workspaceView === "calendar" ? rosteringMode === "imported" ? (
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md bg-sea px-4 text-sm font-semibold text-white hover:bg-teal-800 focus-within:ring-2 focus-within:ring-teal-700 focus-within:ring-offset-2">
             <Upload size={17} aria-hidden="true" />
             Import roster CSV
@@ -318,119 +317,146 @@ export function RosterPage() {
             <CalendarPlus size={18} aria-hidden="true" />
             {rosteringMode === "manual" ? "Add manual shift" : "Add shift"}
           </button>
-        )}
-        </>}
+        ) : null}
       />
 
       <Section className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <button type="button" onClick={() => moveCalendar(-1)} className="grid size-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Previous ${view}`}>
-              <ChevronLeft size={18} aria-hidden="true" />
+        <div role="group" aria-label="Roster view" className="inline-grid grid-cols-2 gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
+          {(["calendar", "timesheets"] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={workspaceView === item}
+              onClick={() => {
+                setWorkspaceView(item);
+                if (item === "timesheets") setTimesheetsOpened(true);
+              }}
+              className={`inline-flex min-h-10 items-center justify-center gap-2 rounded px-3 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 ${workspaceView === item ? "bg-white text-teal-900 shadow-sm ring-1 ring-teal-200" : "text-slate-700 hover:bg-white/70"}`}
+            >
+              {item === "timesheets" ? <ClipboardList size={16} aria-hidden="true" /> : null}
+              {item === "calendar" ? "Calendar" : "Timesheets"}
             </button>
-            <button type="button" onClick={() => jumpPlanningOffset(0)} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-teal-400">
-              Today
-            </button>
-            <button type="button" onClick={() => moveCalendar(1)} className="grid size-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Next ${view}`}>
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
-            <h2 className="text-base font-bold text-ink">{selectedDateLabel}</h2>
-          </div>
-          <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as RosterPlanningView)} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-ink">
-            <option value="day">Day</option>
-            <option value="week">Week</option>
-            <option value="fortnight">Fortnight</option>
-            <option value="month">Month</option>
-            <option value="quarter">Quarter</option>
-            <option value="year">Year</option>
-          </select>
+          ))}
         </div>
 
-        {syncMessage && syncMessage !== "Roster connected to workspace." ? (
-          <p role="status" className="text-sm text-slate-700">{syncMessage}</p>
-        ) : null}
-
-        {uncoveredCount > 0 && rosteringMode !== "manual" ? (
-          <button type="button" onClick={jumpToCoveragePanel} className="min-h-10 rounded-md border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-800 hover:bg-red-100">
-            Review {uncoveredCount} coverage {uncoveredCount === 1 ? "gap" : "gaps"}
-          </button>
-        ) : null}
-
-        {view === "day" ? (
-          <RosterDayView date={selectedDate} shifts={visibleShifts} onOpenShift={setActiveShift} />
-        ) : view === "week" || view === "fortnight" ? (
-          <RosterWeekView
-            selectedDate={selectedDate}
-            span={view}
-            shifts={visibleShifts}
-            workers={filters.workerId === "all" ? allRosterWorkers : allRosterWorkers.filter((worker) => worker.id === filters.workerId)}
-            onOpenShift={setActiveShift}
-            onCreateShift={({ shiftDate, workerId }) => openCreateShift({ shiftDate, workerIds: workerId ? [workerId] : [] })}
-          />
-        ) : (
-          <RosterPlanningOverview selectedDate={selectedDate} view={view} shifts={visibleShifts} onSelectDate={openWeek} />
-        )}
-
-        <details className="group rounded-md border border-slate-200 bg-white">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
-            Filters and calendar tools
-            <ChevronDown size={17} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
-          </summary>
-          <div className="space-y-4 border-t border-slate-100 p-4">
-            <RosterFilters filters={filters} onChange={setFilters} workers={allRosterWorkers} serviceLocations={rosterLocations} />
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="grid gap-1 text-sm font-medium text-slate-700">
-                Go to date
-                <input type="date" value={selectedDate} onChange={(event) => { if (event.target.value) setSelectedDate(event.target.value); }} className="min-h-10 rounded-md border border-slate-300 px-3" />
-              </label>
-              <button type="button" onClick={() => void copyLastWeek()} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm font-semibold text-ink hover:border-teal-400">
-                <CalendarPlus size={17} aria-hidden="true" />Copy last week
-              </button>
-              <button type="button" onClick={downloadRoster} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm font-semibold text-ink hover:border-teal-400">
-                <Download size={17} aria-hidden="true" />Download PDF roster
-              </button>
-            </div>
-            {view === "week" || view === "fortnight" ? (
-              <label className="grid max-w-sm gap-2 text-sm font-medium text-slate-700">
-                {planningOffsetWeeks === 0 ? "Plan ahead from this week" : `${planningOffsetWeeks} weeks ahead`}
-                <input type="range" min="0" max="52" step={view === "fortnight" ? "2" : "1"} value={planningOffsetWeeks}
-                  onChange={(event) => jumpPlanningOffset(Number(event.target.value))} className="w-full accent-teal-700" />
-              </label>
-            ) : null}
-            <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs font-medium">
-              <span className="text-sky-800">Blue: Assigned</span>
-              <span className="text-amber-800">Yellow: Unassigned</span>
-              <span className="text-red-800">Red: Vacant or cancelled</span>
-            </div>
-            <EmployeeColourLegend workers={allRosterWorkers} />
-            <Link href="/admin/settings?section=rostering" className="inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 underline underline-offset-2">
-              Roster source: {rosterModeLabel}
-            </Link>
-            {rosteringMode === "imported" ? <p className="text-sm text-slate-600">CSV columns: date, start, end, client, staff, support type, location, ratio and instructions.</p> : null}
+        {timesheetsOpened ? (
+          <div hidden={workspaceView !== "timesheets"}>
+            <XeroPayrollPanel screen="timesheets" />
           </div>
-        </details>
-
-        {rosteringMode !== "manual" && rosterToolsReady ? (
-          <RosterIntelligencePanel shifts={shifts} selectedDate={selectedDate} replacementShiftId={replacementShiftId} onAssign={assignRecommendedWorker} onCoverageChange={updateCoverage} />
         ) : null}
 
-        <details className="group rounded-md border border-slate-200 bg-white">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
-            Reports and conflicts
-            {rosterConflicts.length ? <span className="ml-auto text-xs font-semibold text-red-800">{rosterConflicts.length} to review</span> : null}
-            <ChevronDown size={17} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
-          </summary>
-          <div className="space-y-4 border-t border-slate-100 p-4">
-            {rosterConflicts.length ? (
-              <ul className="space-y-2 text-sm text-red-800">
-                {rosterConflicts.map(({ workerId, workerName, candidateShift, existingShift }, index) => (
-                  <li key={`${workerId}-${existingShift.id}-${index}`}>{workerName}: {existingShift.participantName} {existingShift.startTime}-{existingShift.endTime} overlaps {candidateShift.participantName} {candidateShift.startTime}-{candidateShift.endTime} on {existingShift.shiftDate}.</li>
-                ))}
-              </ul>
+        <div hidden={workspaceView !== "calendar"}>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <button type="button" onClick={() => moveCalendar(-1)} className="grid size-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Previous ${view}`}>
+                  <ChevronLeft size={18} aria-hidden="true" />
+                </button>
+                <button type="button" onClick={() => jumpPlanningOffset(0)} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-teal-400">
+                  Today
+                </button>
+                <button type="button" onClick={() => moveCalendar(1)} className="grid size-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Next ${view}`}>
+                  <ChevronRight size={18} aria-hidden="true" />
+                </button>
+                <h2 className="text-base font-bold text-ink">{selectedDateLabel}</h2>
+              </div>
+              <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as RosterPlanningView)} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-ink">
+                <option value="day">Day</option>
+                <option value="week">Week</option>
+                <option value="fortnight">Fortnight</option>
+                <option value="month">Month</option>
+                <option value="quarter">Quarter</option>
+                <option value="year">Year</option>
+              </select>
+            </div>
+
+            {syncMessage && syncMessage !== "Roster connected to workspace." ? (
+              <p role="status" className="text-sm text-slate-700">{syncMessage}</p>
             ) : null}
-            <RosterStatusReports shifts={shifts} selectedDate={selectedDate} />
+
+            {uncoveredCount > 0 && rosteringMode !== "manual" ? (
+              <button type="button" onClick={jumpToCoveragePanel} className="min-h-10 rounded-md border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-800 hover:bg-red-100">
+                Review {uncoveredCount} coverage {uncoveredCount === 1 ? "gap" : "gaps"}
+              </button>
+            ) : null}
+
+            {view === "day" ? (
+              <RosterDayView date={selectedDate} shifts={visibleShifts} onOpenShift={setActiveShift} />
+            ) : view === "week" || view === "fortnight" ? (
+              <RosterWeekView
+                selectedDate={selectedDate}
+                span={view}
+                shifts={visibleShifts}
+                workers={filters.workerId === "all" ? allRosterWorkers : allRosterWorkers.filter((worker) => worker.id === filters.workerId)}
+                onOpenShift={setActiveShift}
+                onCreateShift={({ shiftDate, workerId }) => openCreateShift({ shiftDate, workerIds: workerId ? [workerId] : [] })}
+              />
+            ) : (
+              <RosterPlanningOverview selectedDate={selectedDate} view={view} shifts={visibleShifts} onSelectDate={openWeek} />
+            )}
+
+            <details className="group rounded-md border border-slate-200 bg-white">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+                Filters and calendar tools
+                <ChevronDown size={17} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+              </summary>
+              <div className="space-y-4 border-t border-slate-100 p-4">
+                <RosterFilters filters={filters} onChange={setFilters} workers={allRosterWorkers} serviceLocations={rosterLocations} />
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="grid gap-1 text-sm font-medium text-slate-700">
+                    Go to date
+                    <input type="date" value={selectedDate} onChange={(event) => { if (event.target.value) setSelectedDate(event.target.value); }} className="min-h-10 rounded-md border border-slate-300 px-3" />
+                  </label>
+                  <button type="button" onClick={() => void copyLastWeek()} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm font-semibold text-ink hover:border-teal-400">
+                    <CalendarPlus size={17} aria-hidden="true" />Copy last week
+                  </button>
+                  <button type="button" onClick={downloadRoster} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm font-semibold text-ink hover:border-teal-400">
+                    <Download size={17} aria-hidden="true" />Download PDF roster
+                  </button>
+                </div>
+                {view === "week" || view === "fortnight" ? (
+                  <label className="grid max-w-sm gap-2 text-sm font-medium text-slate-700">
+                    {planningOffsetWeeks === 0 ? "Plan ahead from this week" : `${planningOffsetWeeks} weeks ahead`}
+                    <input type="range" min="0" max="52" step={view === "fortnight" ? "2" : "1"} value={planningOffsetWeeks}
+                      onChange={(event) => jumpPlanningOffset(Number(event.target.value))} className="w-full accent-teal-700" />
+                  </label>
+                ) : null}
+                <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs font-medium">
+                  <span className="text-sky-800">Blue: Assigned</span>
+                  <span className="text-amber-800">Yellow: Unassigned</span>
+                  <span className="text-red-800">Red: Vacant or cancelled</span>
+                </div>
+                <EmployeeColourLegend workers={allRosterWorkers} />
+                <Link href="/admin/settings?section=rostering" className="inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 underline underline-offset-2">
+                  Roster source: {rosterModeLabel}
+                </Link>
+                {rosteringMode === "imported" ? <p className="text-sm text-slate-600">CSV columns: date, start, end, client, staff, support type, location, ratio and instructions.</p> : null}
+              </div>
+            </details>
+
+            {rosteringMode !== "manual" && rosterToolsReady ? (
+              <RosterIntelligencePanel shifts={shifts} selectedDate={selectedDate} replacementShiftId={replacementShiftId} onAssign={assignRecommendedWorker} onCoverageChange={updateCoverage} />
+            ) : null}
+
+            <details className="group rounded-md border border-slate-200 bg-white">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+                Reports and conflicts
+                {rosterConflicts.length ? <span className="ml-auto text-xs font-semibold text-red-800">{rosterConflicts.length} to review</span> : null}
+                <ChevronDown size={17} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+              </summary>
+              <div className="space-y-4 border-t border-slate-100 p-4">
+                {rosterConflicts.length ? (
+                  <ul className="space-y-2 text-sm text-red-800">
+                    {rosterConflicts.map(({ workerId, workerName, candidateShift, existingShift }, index) => (
+                      <li key={`${workerId}-${existingShift.id}-${index}`}>{workerName}: {existingShift.participantName} {existingShift.startTime}-{existingShift.endTime} overlaps {candidateShift.participantName} {candidateShift.startTime}-{candidateShift.endTime} on {existingShift.shiftDate}.</li>
+                    ))}
+                  </ul>
+                ) : null}
+                <RosterStatusReports shifts={shifts} selectedDate={selectedDate} />
+              </div>
+            </details>
           </div>
-        </details>
+        </div>
       </Section>
 
       <RosterShiftModal
