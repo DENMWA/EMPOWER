@@ -37,7 +37,7 @@ import {
   type RosterPlanningView,
   type RosterShift
 } from "@/lib/roster";
-import { loadTenantRosterShifts, saveTenantRosterShift } from "@/lib/roster-cloud";
+import { loadTenantRosterShifts, saveRosterSeries, saveTenantRosterShift, type RosterSeriesChange } from "@/lib/roster-cloud";
 import { getRosteringMode, rosteringModeOptions, type RosteringMode } from "@/lib/rostering-mode";
 import { getTenantStaffInvites, isStaffActiveForRostering } from "@/lib/staff-records";
 import { defaultOrganisationProfile, getTenantOrganisationProfile, type OrganisationProfile } from "@/lib/organisation-profile";
@@ -52,6 +52,7 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
   const [shifts, setShifts] = useState<RosterShift[]>([]);
   const [activeShift, setActiveShift] = useState<RosterShift | null>(null);
   const [creating, setCreating] = useState(false);
+  const [editingShift, setEditingShift] = useState<RosterShift | undefined>();
   const [shiftPrefill, setShiftPrefill] = useState<{ shiftDate?: string; workerIds?: string[] } | undefined>();
   const [staffOptions, setStaffOptions] = useState<Array<{ id: string; name: string }>>([]);
   const [clientOptions, setClientOptions] = useState<Array<{ id: string; name: string; profilePhotoPath?: string }>>([]);
@@ -140,6 +141,7 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
         ...source,
         id: crypto.randomUUID(),
         shiftDate: newDate,
+        rosterSeriesId: undefined,
         status: "Scheduled",
         noteRequired: true,
         noteCompleted: false,
@@ -185,6 +187,7 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
   }
 
   function openCreateShift(prefill?: { shiftDate?: string; workerIds?: string[] }) {
+    setEditingShift(undefined);
     setShiftPrefill({ shiftDate: selectedDate, ...prefill });
     setCreating(true);
   }
@@ -217,6 +220,20 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
           : `${result.error || "Roster change could not be saved."} The shift remains visible here but workers will not see it until the workspace save succeeds.`);
       });
     }
+  }
+
+  async function saveShiftForm(shift: RosterShift, series?: RosterSeriesChange) {
+    if (!series) return addShiftToCalendar(shift);
+    const count = await saveRosterSeries(shift, series);
+    const result = await loadTenantRosterShifts().catch(() => null);
+    if (!result || result.error) {
+      setSyncMessage(`${count} shifts saved. Refresh the roster to see them.`);
+    } else {
+      setShifts(result.shifts);
+      setSyncMessage(`${count} roster ${count === 1 ? "shift" : "shifts"} saved.`);
+    }
+    keepRosterSheetOpenAfterSave(shift);
+    return "";
   }
 
   function addShiftToCalendar(shift: RosterShift) {
@@ -471,8 +488,21 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
         onMarkVacant={(shiftId) => updateActive(markRosterShiftVacant(shifts, shiftId), shiftId)}
         onApproveSignOff={(shiftId) => updateActive(approveRosterShift(shifts, shiftId), shiftId)}
         onRequestReplacement={startReplacementWorkflow}
+        onEditRecurring={(shift) => { setActiveShift(null); setShiftPrefill(undefined); setEditingShift(shift); setCreating(true); }}
       />
-      <CreateRosterShiftModal open={creating} onClose={() => setCreating(false)} onCreate={addShiftToCalendar} prefill={shiftPrefill} />
+      <CreateRosterShiftModal
+        open={creating}
+        onClose={() => { setCreating(false); setEditingShift(undefined); }}
+        onCreate={saveShiftForm}
+        prefill={shiftPrefill}
+        editingShift={editingShift}
+        futureShifts={editingShift ? shifts.filter((shift) =>
+          shift.rosterSeriesId === editingShift.rosterSeriesId && shift.status === "Scheduled" &&
+          !shift.actualStartTime && !shift.actualEndTime && !shift.shiftApprovedAt &&
+          (!shift.shiftSignOffStatus || shift.shiftSignOffStatus === "Not started") &&
+          `${shift.shiftDate}T${shift.startTime}` >= `${editingShift.shiftDate}T${editingShift.startTime}`
+        ).sort((a, b) => a.shiftDate.localeCompare(b.shiftDate) || a.startTime.localeCompare(b.startTime) || a.id.localeCompare(b.id)) : []}
+      />
     </>
   );
 }

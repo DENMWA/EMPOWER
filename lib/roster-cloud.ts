@@ -206,3 +206,24 @@ function normaliseSignOffStatus(value: string | null) {
   if (value === "approved") return "Approved" as const;
   return undefined;
 }
+
+export type RosterSeriesChange = {
+  operation: "create" | "edit";
+  id: string;
+  frequency?: string;
+  end?: string;
+  future?: boolean;
+  expectedIds?: string[];
+};
+
+export async function saveRosterSeries(shift: RosterShift, series: RosterSeriesChange) {
+  const response = await fetch("/api/roster/shifts", {
+    method: "POST",
+    headers: getAuthenticatedApiHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ...shift, series }),
+    cache: "no-store"
+  });
+  const result = await response.json().catch(() => ({})) as { error?: string; count?: number };
+  if (!response.ok) throw new Error(result.error || "Recurring shifts could not be saved.");
+  return result.count ?? 0;
+}

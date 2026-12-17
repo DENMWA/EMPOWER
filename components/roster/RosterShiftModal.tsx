@@ -14,6 +14,7 @@ export function RosterShiftModal({
   onCancelShift,
   onMarkVacant,
   onApproveSignOff,
+  onEditRecurring,
   onRequestReplacement
 }: {
   shift: RosterShift | null;
@@ -23,6 +24,7 @@ export function RosterShiftModal({
   onCancelShift: (shiftId: string) => void;
   onMarkVacant: (shiftId: string) => void;
   onApproveSignOff: (shiftId: string) => void;
+  onEditRecurring?: (shift: RosterShift) => void;
   onRequestReplacement: (shiftId: string) => void;
 }) {
   if (!shift) return null;
@@ -97,6 +99,11 @@ export function RosterShiftModal({
             {signOffStatus === "Finished" ? <button type="button" onClick={() => onApproveSignOff(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-4 text-sm font-semibold text-emerald-900 hover:bg-emerald-100">
               <CheckCircle2 size={18} aria-hidden="true" />Approve actual hours
             </button> : null}
+            {onEditRecurring && shift.rosterSeriesId && shift.status === "Scheduled" && signOffStatus === "Not started" && !shift.shiftApprovedAt ? (
+              <button type="button" onClick={() => onEditRecurring(shift)} className="inline-flex min-h-11 items-center rounded-md border border-teal-300 bg-teal-50 px-4 text-sm font-semibold text-teal-900 hover:bg-teal-100">
+                Edit recurring shift
+              </button>
+            ) : null}
             <button type="button" onClick={() => onRequestReplacement(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-4 text-sm font-semibold text-sky-900 hover:bg-sky-100">
               <Send size={18} aria-hidden="true" />Find replacement
             </button>
