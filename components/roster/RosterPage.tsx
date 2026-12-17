@@ -14,10 +14,13 @@ import { RosterShiftModal } from "@/components/roster/RosterShiftModal";
 import { RosterStatusReports } from "@/components/roster/RosterStatusReports";
 import { RosterWeekView } from "@/components/roster/RosterWeekView";
 import { PageHeader, Section } from "@/components/ui";
+import { rosterDayTints } from "@/lib/roster-palette";
 import { getTenantClients } from "@/lib/client-records";
 import {
   filterRosterShifts,
   getRosterPlanningRange,
+  getRosterWeekDays,
+  getRosterFortnightDays,
   getRosterRangeShifts,
   getRosterShiftConflicts,
   getRosterCoverageColour,
@@ -274,11 +277,11 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
       .map((shift) => ({ shift, colour: getRosterPdfColour(shift) }));
     const organisationName = organisationProfile.organisationName || "Organisation";
     const printed = printRosterPdf({
-      title: `${organisationName} roster`,
       filename: `${slugifyFilename(organisationName)}-roster-${view}-${selectedRange.startKey}-to-${selectedRange.endKey}.pdf`,
       organisationProfile,
       period: selectedDateLabel,
       mode: rosterModeLabel,
+      days: view === "week" ? getRosterWeekDays(selectedDate) : view === "fortnight" ? getRosterFortnightDays(selectedDate) : [],
       rows
     });
     setSyncMessage(printed ? `${selectedDateLabel} roster PDF is ready to save.` : "Roster PDF could not open. Check browser pop-up or print settings.");
@@ -623,12 +626,12 @@ function getRosterPdfColour(shift: RosterShift) {
   return { label: coverage.label, border: "#0284c7", background: "#eff6ff", pill: "#0284c7", text: "#0c4a6e" };
 }
 
-function printRosterPdf({ title, filename, organisationProfile, period, mode, rows }: {
-  title: string;
+function printRosterPdf({ filename, organisationProfile, period, mode, days, rows }: {
   filename: string;
   organisationProfile: OrganisationProfile;
   period: string;
   mode: string;
+  days: ReturnType<typeof getRosterWeekDays>;
   rows: Array<{ shift: RosterShift; colour: ReturnType<typeof getRosterPdfColour> }>;
 }) {
   const generatedAt = new Date().toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short" });
@@ -638,7 +641,6 @@ function printRosterPdf({ title, filename, organisationProfile, period, mode, ro
     ? `<img src="${escapeRosterHtml(organisationProfile.logoDataUrl)}" alt="${escapeRosterHtml(organisationName)} logo" class="logo" />`
     : "";
   const organisationDetails = [
-    organisationName,
     organisationProfile.abn ? `ABN: ${organisationProfile.abn}` : "",
     organisationProfile.providerNumber ? `NDIS provider number: ${organisationProfile.providerNumber}` : "",
     organisationProfile.phone ? `Phone: ${organisationProfile.phone}` : "",
@@ -647,6 +649,7 @@ function printRosterPdf({ title, filename, organisationProfile, period, mode, ro
     organisationProfile.address ? `Address: ${organisationProfile.address}` : ""
   ].filter(Boolean);
   const totalHours = getRosterPdfHours(rows.map((row) => row.shift));
+  const calendar = printRosterCalendar(days, rows.map((row) => row.shift));
   const rowHtml = rows.length ? rows.map(({ shift, colour }) => `
     <tr style="border-left: 6px solid ${colour.border}; background: ${colour.background}; color: ${colour.text};">
       <td><strong>${escapeRosterHtml(formatRosterDate(shift.shiftDate))}</strong><span>${escapeRosterHtml(`${shift.startTime} - ${shift.endTime}`)}</span></td>
@@ -669,9 +672,7 @@ function printRosterPdf({ title, filename, organisationProfile, period, mode, ro
     main { min-height: 100vh; padding: 24px; background: #ffffff; }
     header { display: flex; justify-content: space-between; gap: 24px; border-bottom: 4px solid #1f8a86; padding-bottom: 16px; }
     h1 { margin: 0; color: #073b44; font-size: 28px; letter-spacing: 0; }
-    .brand { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 14px; }
     .brand-details { color: #334155; font-size: 12px; line-height: 1.55; }
-    .brand-name { color: #073b44; font-size: 16px; font-weight: 800; }
     .logo { max-width: 180px; max-height: 72px; object-fit: contain; }
     .subtitle { margin: 8px 0 0; color: #475569; font-size: 13px; line-height: 1.5; }
     .meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 18px 0; }
@@ -691,18 +692,38 @@ function printRosterPdf({ title, filename, organisationProfile, period, mode, ro
     .status { display: inline-flex; border-radius: 999px; color: white; font-size: 11px; font-weight: 800; padding: 6px 8px; margin-bottom: 4px; }
     .empty { text-align: center; color: #475569; border: 1px dashed #cbd5e1; border-radius: 8px; background: #f8fafc; padding: 26px; }
     footer { margin-top: 16px; color: #64748b; font-size: 10px; border-top: 1px solid #e2e8f0; padding-top: 10px; }
+    * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    .calendar { margin: 14px 0 24px; }
+    .calendar h2, .detail-title { color: #073b44; font-size: 15px; margin: 14px 0 6px; }
+    .calendar table { table-layout: fixed; border-collapse: collapse; }
+    .calendar th, .calendar td { padding: 5px; border: 1px solid #cbd5e1; overflow-wrap: anywhere; font-size: 10px; }
+    .calendar th { text-transform: none; color: #17212b; letter-spacing: 0; }
+    .calendar tr { break-inside: avoid; }
+    .calendar thead { display: table-header-group; }
+    .calendar .staff-col { width: 14%; }
+    .calendar .metric-col { width: 6%; }
+    .calendar .shift-count { background: #e0f2fe; text-align: center; }
+    .calendar .hours { background: #ede9fe; text-align: center; }
+    .calendar .vacancy { background: #ffe4e6; text-align: center; }
+    .calendar .needs-coverage { background: #fecdd3; color: #881337; }
+    .calendar .coverage { background: #ccfbf1; text-align: left; }
+    .calendar .allocation { background: #fef3c7; }
+    .calendar .shift { border-left: 3px solid; padding: 3px 4px; margin-bottom: 3px; }
+    .calendar .shift:last-child { margin-bottom: 0; }
+    .calendar .shift span { font-size: 9px; margin-top: 0; }
+    .calendar .shift strong { font-size: 10px; }
     @media print { body { background: #ffffff; } main { padding: 0; } }
   </style>
 </head>
 <body>
   <main>
-    ${showBranding ? `<section class="brand"><div class="brand-details">${organisationDetails.map((item, index) => index === 0 ? `<div class="brand-name">${escapeRosterHtml(item)}</div>` : escapeRosterHtml(item)).join("<br />")}</div>${logo}</section>` : `<section class="brand"><div class="brand-details"><div class="brand-name">${escapeRosterHtml(organisationName)}</div></div></section>`}
     <header>
       <div>
-        <h1>${escapeRosterHtml(title)}</h1>
-        <p class="subtitle">Colour-coded roster export for manager review, staff allocation, vacancies and shift documentation.</p>
+        <h1>${escapeRosterHtml(organisationName)}</h1>
+        <p class="subtitle"><strong>Roster</strong> · ${escapeRosterHtml(period)}</p>
+        ${showBranding && organisationDetails.length ? `<div class="brand-details">${organisationDetails.map(escapeRosterHtml).join(" · ")}</div>` : ""}
       </div>
-      <div class="subtitle"><strong>Generated</strong><br />${escapeRosterHtml(generatedAt)}</div>
+      <div>${logo}<p class="subtitle"><strong>Generated</strong><br />${escapeRosterHtml(generatedAt)}</p></div>
     </header>
     <section class="meta">
       <div><span>Organisation</span><strong>${escapeRosterHtml(organisationName)}</strong></div>
@@ -715,6 +736,8 @@ function printRosterPdf({ title, filename, organisationProfile, period, mode, ro
       <span style="background:#fffbeb;color:#78350f;"><i class="dot" style="background:#f59e0b;"></i>Unassigned shift</span>
       <span style="background:#fef2f2;color:#7f1d1d;"><i class="dot" style="background:#dc2626;"></i>Vacant or cancelled</span>
     </section>
+    ${calendar}
+    <h2 class="detail-title">Shift details</h2>
     <table>
       <thead><tr><th>Date / time</th><th>Client / location</th><th>Staff / ratio</th><th>Hours / support</th><th>Instructions</th><th>Status</th></tr></thead>
       <tbody>${rowHtml}</tbody>
@@ -725,6 +748,50 @@ function printRosterPdf({ title, filename, organisationProfile, period, mode, ro
 </body>
 </html>`;
   return printRosterHtml(filename, documentHtml);
+}
+
+function printRosterCalendar(days: ReturnType<typeof getRosterWeekDays>, shifts: RosterShift[]) {
+  if (!days.length || !shifts.length) return "";
+  const summaries: string[] = [];
+  for (let offset = 0; offset < days.length; offset += 7) {
+    const week = days.slice(offset, offset + 7);
+    const dates = new Set(week.map((day) => day.dateKey));
+    const weekShifts = shifts.filter((shift) => dates.has(shift.shiftDate));
+    const people = new Map<string, { name: string; shifts: RosterShift[] }>();
+    for (const shift of weekShifts) {
+      const workers = getShiftAssignedWorkers(shift).filter((worker) => worker.id && worker.name && worker.name !== "Unassigned" && worker.name !== "Vacant");
+      for (const worker of workers.length ? workers : [{ id: "", name: "Unassigned / vacant" }]) {
+        const row = people.get(worker.id) ?? { name: worker.name, shifts: [] };
+        row.shifts.push(shift);
+        people.set(worker.id, row);
+      }
+    }
+    const vacantCount = (items: RosterShift[]) => items.filter((shift) => ["Unassigned", "Vacant / cancelled"].includes(getRosterCoverageColour(shift).label)).length;
+    const totals = (items: RosterShift[]) => {
+      const vacant = vacantCount(items);
+      const active = items.filter((shift) => shift.status !== "Cancelled" && shift.status !== "No Show").length;
+      return `<td class="shift-count">${active}</td><td class="hours">${escapeRosterHtml(formatRosterPdfHours(getRosterPdfHours(items)))}</td><td class="vacancy${vacant ? " needs-coverage" : ""}">${vacant}</td>`;
+    };
+    const sorted = [...people].sort(([a, first], [b, second]) => !a ? -1 : !b ? 1 : first.name.localeCompare(second.name));
+    const body = sorted.map(([id, row]) => `<tr><th scope="row" class="coverage${id ? "" : " allocation"}">${escapeRosterHtml(row.name)}</th>${week.map((day, index) => `<td style="background:${rosterDayTints[index].printCell}">${row.shifts.filter((shift) => shift.shiftDate === day.dateKey).map((shift) => {
+      const colour = getRosterPdfColour(shift);
+      return `<div class="shift" style="border-color:${colour.border};background:${colour.background};color:${colour.text}">
+        <strong>${escapeRosterHtml(shift.startTime + "–" + shift.endTime)}</strong>
+        <span>${escapeRosterHtml(shift.participantName)}</span>
+        <span>${escapeRosterHtml(colour.label)}</span>
+      </div>`;
+    }).join("") || "–"}</td>`).join("")}${totals(row.shifts)}</tr>`).join("");
+    summaries.push(`<section class="calendar">
+      <h2>Week of ${escapeRosterHtml(formatRosterDate(week[0].dateKey))}</h2>
+      <table>
+        <colgroup><col class="staff-col" />${week.map(() => "<col />").join("")}<col class="metric-col" span="3" /></colgroup>
+        <thead><tr><th scope="col" class="coverage">Staff / coverage</th>${week.map((day, index) => `<th scope="col" style="background:${rosterDayTints[index].printHeading}">${escapeRosterHtml(day.label)}<br />${escapeRosterHtml(day.shortDate)}</th>`).join("")}<th scope="col" class="shift-count">Shifts</th><th scope="col" class="hours">Hours</th><th scope="col" class="vacancy">Vacant</th></tr></thead>
+        <tbody>${body || '<tr><td colspan="11">No shifts this week.</td></tr>'}
+        <tr><th scope="row" class="coverage">Week total</th>${week.map((day, index) => `<td style="background:${rosterDayTints[index].printHeading}">${escapeRosterHtml(formatRosterPdfHours(getRosterPdfHours(weekShifts.filter((shift) => shift.shiftDate === day.dateKey))))}</td>`).join("")}${totals(weekShifts)}</tr></tbody>
+      </table>
+    </section>`);
+  }
+  return summaries.join("");
 }
 
 function printRosterHtml(filename: string, content: string) {

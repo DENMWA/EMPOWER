@@ -3,6 +3,7 @@
 import { RosterStatusBadge } from "@/components/roster/RosterStatusBadge";
 import { getRosterCoverageColour, getRosterFortnightDays, getRosterWeekDays, getShiftAssignedWorkers, getShiftDurationHours, getShiftStaffLabel, type RosterShift } from "@/lib/roster";
 import { cn } from "@/lib/utils";
+import { rosterDayTints as dayTints } from "@/lib/roster-palette";
 
 type RosterRow = {
   id: string;
@@ -11,15 +12,6 @@ type RosterRow = {
 };
 
 // Keep day tints quieter than the blue, amber and red used by shift cards.
-const dayTints = [
-  { heading: "bg-teal-100/70", cell: "bg-teal-50/60" },
-  { heading: "bg-sky-100/70", cell: "bg-sky-50/60" },
-  { heading: "bg-violet-100/60", cell: "bg-violet-50/60" },
-  { heading: "bg-orange-100/60", cell: "bg-orange-50/60" },
-  { heading: "bg-emerald-100/60", cell: "bg-emerald-50/60" },
-  { heading: "bg-rose-100/55", cell: "bg-rose-50/50" },
-  { heading: "bg-indigo-100/60", cell: "bg-indigo-50/55" }
-] as const;
 
 export function RosterWeekView({
   selectedDate,
