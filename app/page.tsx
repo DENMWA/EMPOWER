@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   FileText,
   FolderLock,
+  Link2,
   Mic2,
   ReceiptText,
   ShieldCheck,
@@ -112,6 +113,21 @@ export default function HomePage() {
           </div>
 
           <MobileAppPreview />
+        </div>
+      </section>
+
+      <section aria-labelledby="xero-payroll-heading" className="border-b border-teal-100 bg-teal-50">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-8 gap-y-4 px-4 py-5 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-start gap-3">
+            <Link2 size={21} className="mt-0.5 shrink-0 text-teal-800" aria-hidden="true" />
+            <div className="min-w-0">
+              <h2 id="xero-payroll-heading" className="font-bold text-ink">Xero Payroll pilot</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-700">
+                Trial sending approved staff hours from EmpowerNotes to Xero Payroll as draft timesheets.
+              </p>
+            </div>
+          </div>
+          <ButtonLink href="/contact" variant="secondary">Ask about the Xero pilot</ButtonLink>
         </div>
       </section>
 
