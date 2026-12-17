@@ -10,6 +10,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const flow = jar.get(flowCookie)?.value;
   const redirect = new URL(settingsPath, redirectUri);
+  redirect.searchParams.set("section", "integrations");
   try {
     const data = open<{ state: string; user: string; org: string; expires: number }>(flow || "", "flow");
     const code = params.get("code");
