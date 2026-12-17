@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Download, Upload } from "lucide-react";
-import { XeroPayrollPanel } from "@/components/admin/XeroPayrollPanel";
+import { ApprovedTimesheets } from "@/components/roster/ApprovedTimesheets";
 import { CreateRosterShiftModal } from "@/components/roster/CreateRosterShiftModal";
 import { EmployeeColourLegend } from "@/components/roster/EmployeeColourLegend";
 import { RosterDayView } from "@/components/roster/RosterDayView";
@@ -341,7 +341,7 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
 
         {timesheetsOpened ? (
           <div hidden={workspaceView !== "timesheets"}>
-            <XeroPayrollPanel screen="timesheets" />
+            <ApprovedTimesheets />
           </div>
         ) : null}
 
