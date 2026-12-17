@@ -1,54 +1,83 @@
-import { XeroPayrollPanel } from "@/components/admin/XeroPayrollPanel";
+import Link from "next/link";
+import { Activity, Building2, CalendarDays, Plug, ShieldCheck } from "lucide-react";
 import { AdminGate } from "@/components/admin/AdminGate";
+import { DataLifecyclePanel } from "@/components/admin/DataLifecyclePanel";
 import { OrganisationBrandingForm } from "@/components/admin/OrganisationBrandingForm";
 import { PresentationModeCard } from "@/components/admin/PresentationModeCard";
 import { RosteringModeSettings } from "@/components/admin/RosteringModeSettings";
+import { XeroPayrollPanel } from "@/components/admin/XeroPayrollPanel";
 import { SupabaseSecurityPanel } from "@/components/auth/SupabaseSecurityPanel";
 import { ProgressIntelligenceSettings } from "@/components/settings/progress/ProgressIntelligenceSettings";
-import { DataLifecyclePanel } from "@/components/admin/DataLifecyclePanel";
-import { Building2, FileCheck2, FileLock2, Palette, ShieldCheck, UsersRound } from "lucide-react";
-import { Card, PageHeader, Section, StatusBadge } from "@/components/ui";
+import { PageHeader, Section } from "@/components/ui";
+import { cn } from "@/lib/utils";
 
-const settings = [
-  { label: "Organisation name", value: "EmpowerNotes Provider", icon: Building2, accent: "bg-mint text-teal-800" },
-  { label: "Provider mode", value: "Organisation", icon: UsersRound, accent: "bg-skySoft text-sky-800" },
-  { label: "Documentation style", value: "Person-centred, objective, evidence-ready", icon: Palette, accent: "bg-amber-50 text-gold" },
-  { label: "Worker roster access", value: "Locked", icon: ShieldCheck, accent: "bg-mint text-teal-800" },
-  { label: "Admin reports", value: "Weekly, fortnightly, monthly", icon: FileCheck2, accent: "bg-skySoft text-sky-800" },
-  { label: "Document visibility", value: "Worker-visible or manager-only", icon: FileLock2, accent: "bg-amber-50 text-gold" }
-];
+const sections = [
+  { id: "organisation", label: "Organisation", icon: Building2 },
+  { id: "rostering", label: "Rostering", icon: CalendarDays },
+  { id: "integrations", label: "Integrations", icon: Plug },
+  { id: "progress", label: "Progress tracking", icon: Activity },
+  { id: "security", label: "Security & compliance", icon: ShieldCheck }
+] as const;
 
-export default function AdminSettingsPage() {
+type SettingsSection = (typeof sections)[number]["id"];
+type SettingsSearchParams = { section?: string | string[]; xero?: string | string[] };
+
+export default function AdminSettingsPage({ searchParams }: { searchParams?: SettingsSearchParams }) {
+  // Xero returns to the settings root before the panel completes authorisation.
+  const returningFromXero = searchParams?.xero === "returned" || searchParams?.xero === "cancelled";
+  const selected = returningFromXero
+    ? sections[2]
+    : sections.find((section) => section.id === searchParams?.section) ?? sections[0];
+
   return (
     <AdminGate permission="settings">
-      <PageHeader
-        eyebrow="Admin settings"
-        title="Organisation settings"
-        description="Manage your organisation identity, security and documentation defaults."
-        actions={<StatusBadge label="Protected" tone="green" />}
-      />
-      <Section className="grid gap-5 md:grid-cols-2">
-        <SupabaseSecurityPanel />
-        <OrganisationBrandingForm />
-        <PresentationModeCard />
-        <RosteringModeSettings />
-        <XeroPayrollPanel />
-        <ProgressIntelligenceSettings />
-        <DataLifecyclePanel />
-        {settings.map((item) => (
-          <Card key={item.label} className="border-slate-200/80 transition-colors hover:border-teal-200">
-            <div className="flex items-start gap-3">
-              <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-md ${item.accent}`}>
-                <item.icon size={18} aria-hidden="true" />
-              </span>
-              <div>
-                <p className="text-sm font-semibold text-slate-500">{item.label}</p>
-                <p className="mt-1 text-base font-semibold leading-6 text-ink">{item.value}</p>
-              </div>
-            </div>
-          </Card>
-        ))}
+      <PageHeader eyebrow="Admin" title="Settings" />
+      <Section className="grid items-start gap-4 md:gap-6 lg:grid-cols-[13rem_minmax(0,1fr)]">
+        <nav aria-label="Admin settings sections" className="lg:sticky lg:top-24">
+          <ul className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-1">
+            {sections.map(({ id, label, icon: Icon }) => {
+              const active = selected.id === id;
+
+              return (
+                <li key={id} className="min-w-0">
+                  <Link
+                    href={`/admin/settings?section=${id}`}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "flex h-full min-h-11 items-center gap-2 rounded-md px-2.5 py-2 text-sm font-semibold leading-snug focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700",
+                      active ? "bg-teal-50 text-teal-900 ring-1 ring-inset ring-teal-200" : "text-slate-700 hover:bg-slate-100 hover:text-ink"
+                    )}
+                  >
+                    <Icon size={17} className="shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 break-words">{label}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+        <section className="min-w-0" aria-labelledby="settings-section-heading">
+          <h2 id="settings-section-heading" className="mb-3 text-lg font-semibold text-ink">{selected.label}</h2>
+          <div className="space-y-4" key={selected.id}>
+            <SettingsContent section={selected.id} />
+          </div>
+        </section>
       </Section>
     </AdminGate>
   );
+}
+
+function SettingsContent({ section }: { section: SettingsSection }) {
+  switch (section) {
+    case "organisation":
+      return <><OrganisationBrandingForm /><PresentationModeCard /></>;
+    case "rostering":
+      return <RosteringModeSettings />;
+    case "integrations":
+      return <XeroPayrollPanel />;
+    case "progress":
+      return <ProgressIntelligenceSettings />;
+    case "security":
+      return <><SupabaseSecurityPanel /><DataLifecyclePanel /></>;
+  }
 }
