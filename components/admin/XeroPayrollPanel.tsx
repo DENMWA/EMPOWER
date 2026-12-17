@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Link2, Send, Unlink } from "lucide-react";
 import { Card } from "@/components/ui";
@@ -26,7 +27,8 @@ async function request<T>(body?: Record<string, unknown>): Promise<T> {
   return result as T;
 }
 
-export function XeroPayrollPanel() {
+export function XeroPayrollPanel({ screen = "connection" }: { screen?: "connection" | "timesheets" }) {
+  const showTimesheets = screen === "timesheets";
   const [status, setStatus] = useState<Status>();
   const [options, setOptions] = useState<Options>();
   const [choice, setChoice] = useState(empty);
@@ -48,7 +50,7 @@ export function XeroPayrollPanel() {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    const returned = url.searchParams.get("xero");
+    const returned = showTimesheets ? null : url.searchParams.get("xero");
     if (returned) {
       url.searchParams.delete("xero");
       window.history.replaceState(window.history.state, "", url);
@@ -58,10 +60,12 @@ export function XeroPayrollPanel() {
         if (returned === "returned") await request({ action: "connect" });
         if (returned === "cancelled") setMessage("Xero connection was cancelled or expired.");
       } finally {
-        setStatus(await request<Status>());
+        const current = await request<Status>();
+        setStatus(current);
+        if (showTimesheets && current.organisation) setOptions(await request<Options>({ action: "options" }));
       }
     });
-  }, []);
+  }, [showTimesheets]);
 
   function select(key: keyof typeof empty, value: string) {
     setChoice((current) => ({ ...current, [key]: value }));
@@ -103,32 +107,42 @@ export function XeroPayrollPanel() {
 
   return (
     <Card className="md:col-span-2">
-      <h2 className="text-lg font-bold text-ink">Xero Payroll</h2>
+      <h2 className="text-lg font-bold text-ink">{showTimesheets ? "Xero Payroll export" : "Xero Payroll"}</h2>
       {status?.organisation ? (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p className="font-semibold text-ink">{status.organisation}</p>
-          <button type="button" className={button} disabled={busy} onClick={connect}><Link2 size={16} aria-hidden="true" />Reconnect</button>
-          {disconnecting ? (
+          {showTimesheets ? (
+            <button type="button" className={button} disabled={busy} onClick={() => run(async () => {
+              setPreview(undefined);
+              setConfirmed(false);
+              setOptions(await request<Options>({ action: "options" }));
+            })}>Refresh payroll data</button>
+          ) : (
             <>
-              <button type="button" className={button} disabled={busy} onClick={disconnect}>Confirm disconnect</button>
-              <button type="button" className={button} disabled={busy} onClick={() => setDisconnecting(false)}>Cancel</button>
+              <button type="button" className={button} disabled={busy} onClick={connect}><Link2 size={16} aria-hidden="true" />Reconnect</button>
+              {disconnecting ? (
+                <>
+                  <button type="button" className={button} disabled={busy} onClick={disconnect}>Confirm disconnect</button>
+                  <button type="button" className={button} disabled={busy} onClick={() => setDisconnecting(false)}>Cancel</button>
+                </>
+              ) : <button type="button" className={button} disabled={busy} onClick={() => setDisconnecting(true)}><Unlink size={16} aria-hidden="true" />Disconnect</button>}
+              <Link href="/admin/scheduling/timesheets" className={button}>Open timesheets</Link>
             </>
-          ) : <button type="button" className={button} disabled={busy} onClick={() => setDisconnecting(true)}><Unlink size={16} aria-hidden="true" />Disconnect</button>}
-          <button type="button" className={button} disabled={busy} onClick={() => run(async () => {
-            setOptions(await request<Options>({ action: "options" }));
-            setPreview(undefined);
-    setConfirmed(false);
-          })}>{options ? "Refresh payroll choices" : "Prepare timesheet"}</button>
+          )}
         </div>
       ) : status?.configured ? (
-        <button type="button" className={button + " mt-3"} disabled={busy} onClick={connect}><Link2 size={16} aria-hidden="true" />Connect Xero</button>
+        showTimesheets ? (
+          <Link href="/admin/settings?section=integrations" className={button + " mt-3"}><Link2 size={16} aria-hidden="true" />Set up Xero in Settings</Link>
+        ) : (
+          <button type="button" className={button + " mt-3"} disabled={busy} onClick={connect}><Link2 size={16} aria-hidden="true" />Connect Xero</button>
+        )
       ) : status ? <p className="mt-2 text-sm text-slate-600">Xero connection is unavailable.</p> : null}
 
-      {options ? (
+      {showTimesheets && options ? (
         <form className="mt-4 space-y-4" onSubmit={(event) => {
           event.preventDefault();
           setPreview(undefined);
-    setConfirmed(false);
+          setConfirmed(false);
           void run(async () => setPreview(await request<Preview>({ action: "preview", ...choice })));
         }}>
           <fieldset className="grid gap-3 sm:grid-cols-2" disabled={busy}>
@@ -169,16 +183,17 @@ export function XeroPayrollPanel() {
               <button type="button" className={button} disabled={busy || !confirmed || preview.blocked > 0 || !preview.rows.length} onClick={send}><Send size={16} aria-hidden="true" />Send draft to Xero</button>
             </div>
           ) : null}
-          {options.exports.length ? (
+          {(
             <section className="space-y-1 border-t border-slate-200 pt-3">
               <h3 className="text-sm font-semibold">Recent exports</h3>
+              {!options.exports.length ? <p className="text-sm text-slate-600">No exports yet.</p> : null}
               {options.exports.map((item) => (
                 <p className="text-sm text-slate-600" key={item.id}>
                   {options.employees.find((employee) => employee.id === item.employee_id)?.name || "Xero employee"} · {item.period_start} to {item.period_end} · {item.draft_id ? "Draft sent" : "Check Xero before retrying"}
                 </p>
               ))}
             </section>
-          ) : null}
+          )}
         </form>
       ) : null}
       {busy ? <p role="status" className="mt-3 text-sm text-slate-600">Working…</p> : null}
