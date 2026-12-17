@@ -130,8 +130,8 @@ export async function POST(request: Request) {
   const resolvedAssignments = await resolveAssignedStaff(url, headers, access.organisationId, assignedWorkers);
   if (resolvedAssignments.error) return NextResponse.json({ error: resolvedAssignments.error }, { status: 404 });
 
-  if (body.series) {
-    const { series } = body;
+  if (shift.series) {
+    const { series } = shift;
     if (!isUuid(series.id) || !isUuid(shift.id) ||
       !["owner", "admin", "sole_provider"].includes(access.role) ||
       !["create", "edit"].includes(series.operation)) {
