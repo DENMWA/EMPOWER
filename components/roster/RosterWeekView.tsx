@@ -10,6 +10,17 @@ type RosterRow = {
   shifts: RosterShift[];
 };
 
+// Keep day tints quieter than the blue, amber and red used by shift cards.
+const dayTints = [
+  { heading: "bg-teal-100/70", cell: "bg-teal-50/60" },
+  { heading: "bg-sky-100/70", cell: "bg-sky-50/60" },
+  { heading: "bg-violet-100/60", cell: "bg-violet-50/60" },
+  { heading: "bg-orange-100/60", cell: "bg-orange-50/60" },
+  { heading: "bg-emerald-100/60", cell: "bg-emerald-50/60" },
+  { heading: "bg-rose-100/55", cell: "bg-rose-50/50" },
+  { heading: "bg-indigo-100/60", cell: "bg-indigo-50/55" }
+] as const;
+
 export function RosterWeekView({
   selectedDate,
   span = "week",
@@ -37,17 +48,17 @@ export function RosterWeekView({
   return (
     <div className="overflow-x-auto rounded-md border border-slate-200 bg-white shadow-sm">
       <div className={cn(span === "fortnight" ? "min-w-[1960px]" : "min-w-[1120px]")}>
-        <div className={cn("grid border-b border-slate-200 bg-sky-900 text-white", dayColumns)}>
+        <div className={cn("grid border-b border-slate-200 bg-slate-100 text-ink", dayColumns)}>
           <div className="px-3 py-3 text-sm font-bold">Staff / coverage</div>
-          {days.map((day) => (
-            <div key={day.dateKey} className="border-l border-sky-700 px-3 py-3 text-center">
+          {days.map((day, index) => (
+            <div key={day.dateKey} className={cn("border-l border-slate-200/80 px-3 py-3 text-center", dayTints[index % dayTints.length].heading)}>
               <p className="text-sm font-bold">{day.label}</p>
-              <p className="text-xs text-sky-100">{day.shortDate}</p>
+              <p className="text-xs text-slate-600">{day.shortDate}</p>
             </div>
           ))}
-          <div className="border-l border-sky-700 px-3 py-3 text-center text-sm font-bold">Shifts</div>
-          <div className="border-l border-sky-700 px-3 py-3 text-center text-sm font-bold">Hours</div>
-          <div className="border-l border-sky-700 px-3 py-3 text-center text-sm font-bold">Vacant</div>
+          <div className="border-l border-slate-200/80 px-3 py-3 text-center text-sm font-bold">Shifts</div>
+          <div className="border-l border-slate-200/80 px-3 py-3 text-center text-sm font-bold">Hours</div>
+          <div className="border-l border-slate-200/80 px-3 py-3 text-center text-sm font-bold">Vacant</div>
         </div>
 
         {rows.length ? rows.map((row, rowIndex) => {
@@ -65,10 +76,10 @@ export function RosterWeekView({
                 <p className="mt-1 text-xs font-medium text-slate-500">{row.id === "unassigned" ? "Needs allocation" : "Rostered worker"}</p>
               </div>
 
-              {days.map((day) => {
+              {days.map((day, index) => {
                 const dayShifts = row.shifts.filter((shift) => shift.shiftDate === day.dateKey).sort((a, b) => a.startTime.localeCompare(b.startTime));
                 return (
-                  <div key={`${row.id}-${day.dateKey}`} className="min-h-28 border-r border-slate-100 px-2 py-2">
+                  <div key={`${row.id}-${day.dateKey}`} className={cn("min-h-28 border-r border-slate-200/60 px-2 py-2", dayTints[index % dayTints.length].cell)}>
                     {dayShifts.length ? (
                       <div className="space-y-1.5">
                         {dayShifts.map((shift) => {
@@ -113,13 +124,13 @@ export function RosterWeekView({
         }) : null}
 
         {rows.length ? (
-          <div className={cn("grid border-t-2 border-sky-900 bg-slate-100", dayColumns)}>
+          <div className={cn("grid border-t border-slate-300 bg-slate-100", dayColumns)}>
             <div className="sticky left-0 z-10 border-r border-slate-300 bg-slate-100 px-3 py-3">
               <p className="text-sm font-bold text-ink">Total hours</p>
               <p className="mt-1 text-xs font-medium text-slate-600">{span === "fortnight" ? "Fortnight roster total" : "Weekly roster total"}</p>
             </div>
-            {dayTotals.map((day) => (
-              <div key={`total-${day.dateKey}`} className="grid place-items-center border-r border-slate-300 px-2 py-3 text-sm font-bold text-teal-900">
+            {dayTotals.map((day, index) => (
+              <div key={`total-${day.dateKey}`} className={cn("grid place-items-center border-r border-slate-200 px-2 py-3 text-sm font-bold text-slate-800", dayTints[index % dayTints.length].heading)}>
                 {formatHours(day.hours)}
               </div>
             ))}
