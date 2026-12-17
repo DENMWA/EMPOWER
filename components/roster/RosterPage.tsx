@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, Download, Upload } from "lucide-react";
+import { CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Download, Upload } from "lucide-react";
 import { CreateRosterShiftModal } from "@/components/roster/CreateRosterShiftModal";
 import { EmployeeColourLegend } from "@/components/roster/EmployeeColourLegend";
 import { RosterDayView } from "@/components/roster/RosterDayView";
@@ -303,7 +303,11 @@ export function RosterPage() {
       <PageHeader
         eyebrow="Admin"
         title="Roster"
-        actions={rosteringMode === "imported" ? (
+        actions={<>
+          <Link href="/admin/scheduling/timesheets" className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink hover:border-teal-400">
+            <ClipboardList size={17} aria-hidden="true" />Timesheets
+          </Link>
+          {rosteringMode === "imported" ? (
           <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md bg-sea px-4 text-sm font-semibold text-white hover:bg-teal-800 focus-within:ring-2 focus-within:ring-teal-700 focus-within:ring-offset-2">
             <Upload size={17} aria-hidden="true" />
             Import roster CSV
@@ -315,6 +319,7 @@ export function RosterPage() {
             {rosteringMode === "manual" ? "Add manual shift" : "Add shift"}
           </button>
         )}
+        </>}
       />
 
       <Section className="min-w-0 space-y-4">
