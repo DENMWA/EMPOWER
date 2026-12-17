@@ -126,7 +126,7 @@ export function XeroPayrollPanel({ screen = "connection" }: { screen?: "connecti
                   <button type="button" className={button} disabled={busy} onClick={() => setDisconnecting(false)}>Cancel</button>
                 </>
               ) : <button type="button" className={button} disabled={busy} onClick={() => setDisconnecting(true)}><Unlink size={16} aria-hidden="true" />Disconnect</button>}
-              <Link href="/admin/scheduling/timesheets" className={button}>Open timesheets</Link>
+              <Link href="/admin/scheduling?view=timesheets" className={button}>Open timesheets</Link>
             </>
           )}
         </div>
