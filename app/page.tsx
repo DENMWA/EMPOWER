@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   ArrowRight,
   CalendarDays,
+  ClipboardCheck,
+  Clock3,
   CheckCircle2,
   FileText,
   FolderLock,
@@ -13,7 +15,6 @@ import {
   ReceiptText,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Users,
   type LucideIcon
 } from "lucide-react";
@@ -52,20 +53,6 @@ const heroRecords: Array<{ title: string; detail: string; icon: LucideIcon }> = 
   { title: "Client documents", detail: "Plans, agreements and reminders.", icon: FolderLock }
 ];
 
-const planDetails: Record<string, { detail: string; cue: string }> = {
-  solo: { detail: "Independent providers", cue: "Start lean" },
-  practice: { detail: "Small support teams", cue: "Most popular" },
-  provider: { detail: "Growing organisations", cue: "Scale teams" },
-  enterprise: { detail: "Multi-site governance", cue: "Tailored" }
-};
-
-const plans = pricingPlans.map((plan) => ({
-  ...plan,
-  detail: planDetails[plan.tier].detail,
-  cue: planDetails[plan.tier].cue,
-  featured: plan.highlighted
-}));
-
 export default function HomePage() {
   const softwareJsonLd = {
     "@context": "https://schema.org",
@@ -85,21 +72,20 @@ export default function HomePage() {
       <JsonLd data={softwareJsonLd} />
 
       <section className="border-b border-slate-200 bg-white">
-        <div className="mx-auto grid max-w-7xl gap-10 px-4 py-12 sm:px-6 sm:py-16 lg:grid-cols-[1fr_420px] lg:items-center lg:px-8">
+        <div className="mx-auto grid max-w-7xl gap-10 px-4 py-8 sm:px-6 sm:py-10 lg:grid-cols-[1fr_380px] lg:items-center lg:px-8">
           <div>
             <p className="mb-4 inline-flex items-center gap-2 rounded-md bg-mint px-3 py-1 text-sm font-semibold text-teal-900">
               <ShieldCheck size={16} aria-hidden="true" />
               Australian disability support software
             </p>
             <h1 className="max-w-3xl text-4xl font-bold leading-tight text-ink sm:text-6xl">
-              Care delivered. Clearly recorded.
+              EmpowerNotes for disability support teams
             </h1>
             <p className="mt-5 max-w-2xl text-lg leading-8 text-slate-600">
-              Notes, incidents, rosters and invoices. One workspace.
+              Roster your team, record support, review incidents and prepare invoices in one workspace.
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
               <ButtonLink href="/signup">Start free trial</ButtonLink>
-              <ButtonLink href="/ndis-documentation-health-check" variant="secondary">Free health check</ButtonLink>
               <ButtonLink href="/contact" variant="secondary">Book a demo</ButtonLink>
             </div>
             <div className="mt-7 flex flex-wrap gap-x-5 gap-y-2 text-sm font-semibold text-slate-600">
@@ -132,6 +118,18 @@ export default function HomePage() {
       </section>
 
       <Section>
+        <div className="border-y border-slate-200 py-6">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <h2 className="text-2xl font-bold text-ink sm:text-3xl">From roster to approved hours</h2>
+            <Link href="/features" className="inline-flex items-center gap-2 text-sm font-semibold text-teal-800 underline-offset-4 hover:underline">
+              See the platform <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          </div>
+          <RosterWorkflow />
+        </div>
+      </Section>
+
+      <Section>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {workflows.map((item) => {
             const Icon = item.icon;
@@ -156,55 +154,27 @@ export default function HomePage() {
       </Section>
 
       <Section>
-        <div className="overflow-hidden rounded-md border border-slate-200 bg-white shadow-soft">
-          <div className="grid lg:grid-cols-[0.72fr_1.28fr]">
-            <div className="border-b border-slate-200 p-6 lg:border-b-0 lg:border-r lg:p-8">
-              <p className="text-sm font-semibold uppercase tracking-wide text-sea">One connected view</p>
-              <h2 className="mt-2 text-3xl font-bold text-ink">The day stays organised.</h2>
-              <ButtonLink href="/features" variant="secondary">
-                <span className="inline-flex items-center gap-2">See the platform <ArrowRight size={16} aria-hidden="true" /></span>
-              </ButtonLink>
-            </div>
-            <ProductPreview />
-          </div>
-        </div>
-      </Section>
-
-      <Section>
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-wide text-sea">Plans</p>
-            <h2 className="mt-2 text-3xl font-bold text-ink">Start at the right size.</h2>
-          </div>
+          <h2 className="text-2xl font-bold text-ink sm:text-3xl">Plans and pricing</h2>
           <ButtonLink href="/pricing" variant="secondary">Compare plans</ButtonLink>
         </div>
-        <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {plans.map((plan) => (
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {pricingPlans.map((plan) => (
             <Link
               key={plan.name}
               href={plan.href}
-              className={`group relative min-h-48 overflow-hidden rounded-md border bg-white p-5 shadow-soft transition hover:-translate-y-1 hover:shadow-lift focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-teal-700 ${plan.featured ? "border-teal-500 ring-2 ring-teal-100" : "border-slate-200 hover:border-teal-300"}`}
+              className={`group flex min-h-36 flex-col rounded-md border p-4 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 ${plan.highlighted ? "border-teal-400 bg-teal-50 hover:border-teal-700" : "border-slate-200 bg-white hover:border-teal-400"}`}
             >
-              <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-teal-700 via-sky-600 to-amber-500 opacity-0 transition group-hover:opacity-100" />
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="font-bold text-ink">{plan.shortName}</p>
-                  <p className="mt-1 text-sm text-slate-600">{plan.detail}</p>
-                </div>
-                <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-md ${plan.featured ? "bg-mint text-teal-900" : "bg-slate-100 text-slate-700"}`}>
-                  {plan.featured ? <Sparkles size={17} aria-hidden="true" /> : <ArrowRight size={17} aria-hidden="true" />}
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-ink">{plan.shortName}</h3>
+                <ArrowRight size={16} className="shrink-0 text-teal-800 transition group-hover:translate-x-0.5" aria-hidden="true" />
               </div>
-              <p className="mt-6 text-2xl font-bold text-sea">{plan.price.replace("/month", "")}</p>
-              <p className="mt-1 text-xs font-semibold text-slate-500">{plan.selfService ? "per month" : "Tailored agreement"}</p>
-              <div className="mt-4 rounded-md border border-teal-100 bg-mint px-3 py-2">
-                <p className="text-sm font-bold text-teal-950">{plan.userLimit}</p>
-                <p className="mt-1 text-xs font-semibold text-teal-800">{plan.stepUp}</p>
-              </div>
-              <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4">
-                <span className={`rounded-md px-2.5 py-1 text-xs font-bold ${plan.featured ? "bg-teal-50 text-teal-800" : "bg-slate-50 text-slate-700"}`}>{plan.cue}</span>
-                <ArrowRight size={17} className="text-teal-800 transition group-hover:translate-x-1" aria-hidden="true" />
-              </div>
+              <p className="mt-3 flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-2xl font-bold tabular-nums text-ink">{plan.price.replace("/month", "")}</span>
+                {plan.selfService ? <span className="text-sm text-slate-600">/ month</span> : null}
+              </p>
+              <p className="mt-1 text-sm font-medium text-slate-700">{plan.userLimit}</p>
+              {plan.highlighted ? <p className="mt-2 text-xs font-semibold text-teal-800">{plan.stepUp}</p> : null}
             </Link>
           ))}
         </div>
@@ -213,8 +183,8 @@ export default function HomePage() {
       <Section>
         <Link href="/ndis-documentation-health-check" className="group grid gap-5 rounded-md border border-teal-200 bg-teal-50 p-6 shadow-soft transition hover:-translate-y-1 hover:border-teal-300 hover:shadow-lift lg:grid-cols-[1fr_auto] lg:items-center lg:p-8">
           <div>
-            <p className="text-sm font-semibold uppercase tracking-wide text-sea">Free NDIS documentation health check</p>
-            <h2 className="mt-2 text-3xl font-bold text-ink">See how audit-ready a sample record looks.</h2>
+            <p className="text-sm font-semibold uppercase tracking-wide text-sea">Free health check</p>
+            <h2 className="mt-2 text-3xl font-bold text-ink">NDIS documentation health check</h2>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-700">Paste a de-identified progress note, incident report, evidence summary or billing record and get a practical readiness score.</p>
           </div>
           <span className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-sea px-4 text-sm font-semibold text-white">
@@ -282,36 +252,25 @@ function MobileAppPreview() {
   );
 }
 
-function ProductPreview() {
-  const rows = [
-    { label: "Morning shift", detail: "2 staff · 3 clients", tone: "bg-sky-50 text-sky-800", icon: CalendarDays },
-    { label: "Notes awaiting review", detail: "4 records", tone: "bg-amber-50 text-amber-800", icon: FileText },
-    { label: "Ready to invoice", detail: "A$2,840", tone: "bg-emerald-50 text-emerald-800", icon: ReceiptText }
+function RosterWorkflow() {
+  const steps = [
+    { title: "Assign a shift", detail: "Tuesday · 9:00 am–1:00 pm", status: "Assigned", tone: "bg-sky-50 text-sky-800", icon: CalendarDays },
+    { title: "Start and finish", detail: "Worker records actual shift times on mobile.", status: "Finished", tone: "bg-amber-50 text-amber-800", icon: Clock3 },
+    { title: "Review and approve", detail: "Manager checks the recorded hours.", status: "Approved", tone: "bg-emerald-50 text-emerald-800", icon: ClipboardCheck }
   ];
 
   return (
-    <div className="bg-slate-50 p-5 sm:p-7">
-      <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
-        <div><p className="font-bold text-ink">Today</p><p className="text-sm text-slate-500">Operations overview</p></div>
-        <span className="rounded-md bg-white px-3 py-2 text-xs font-bold text-teal-800 shadow-sm">All services</span>
-      </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-3">
-        {rows.map((row) => {
-          const Icon = row.icon;
-          return (
-            <div key={row.label} className="min-h-36 rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-              <span className={`grid h-9 w-9 place-items-center rounded-md ${row.tone}`}><Icon size={17} aria-hidden="true" /></span>
-              <p className="mt-4 text-sm font-bold text-ink">{row.label}</p>
-              <p className="mt-1 text-sm text-slate-600">{row.detail}</p>
-            </div>
-          );
-        })}
-      </div>
-      <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold text-slate-600">
-        {["Role-controlled access", "Human-reviewed AI", "Exportable records"].map((item) => (
-          <span key={item} className="inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-2"><CheckCircle2 size={14} className="text-teal-700" aria-hidden="true" />{item}</span>
-        ))}
-      </div>
-    </div>
+    <ol aria-label="Example roster workflow" className="mt-5 grid gap-4 sm:grid-cols-3">
+      {steps.map(({ title, detail, status, tone, icon: Icon }) => (
+        <li key={title} className="flex min-w-0 flex-col items-start gap-2 border-l-2 border-teal-200 pl-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Icon size={17} className="shrink-0 text-teal-800" aria-hidden="true" />
+            <h3 className="font-semibold text-ink">{title}</h3>
+          </div>
+          <p className="text-sm leading-5 text-slate-600">{detail}</p>
+          <span className={`mt-auto rounded px-2 py-1 text-xs font-semibold ${tone}`}>{status}</span>
+        </li>
+      ))}
+    </ol>
   );
 }
