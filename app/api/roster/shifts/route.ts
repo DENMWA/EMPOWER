@@ -1,3 +1,4 @@
+import { rosterRepeatDates } from "@/lib/roster-recurrence";
 import { NextResponse } from "next/server";
 import { verifyServerAccess } from "@/lib/security/server-access";
 import type { RosterShift, RosterStatus } from "@/lib/roster";
@@ -31,13 +32,15 @@ export async function GET(request: Request) {
   if (!url || !key) return NextResponse.json({ error: "Roster loading is not configured." }, { status: 503 });
 
   const headers = serviceHeaders(key);
-  const [shifts, assignments, clients, staff, users] = await Promise.all([
+  const [shifts, assignments, clients, staff, users, seriesRows] = await Promise.all([
     rows<ShiftRow>(url, headers, `support_shifts?select=id,participant_id,title,support_type,location,service_location_id,start_time,end_time,status,shift_instructions,staffing_ratio,note_required,note_completed,source_roster_shift_id,actual_start_time,actual_end_time,shift_signoff_status,shift_signoff_note,shift_signed_off_by,shift_approved_at,shift_approved_by&organisation_id=eq.${access.organisationId}&order=start_time.asc`),
     rows<AssignmentRow>(url, headers, `shift_staff?select=shift_id,staff_user_id,staff_invite_id&organisation_id=eq.${access.organisationId}`),
     rows<ClientRow>(url, headers, `participants_or_clients?select=id,name,preferred_name,profile_photo_path&organisation_id=eq.${access.organisationId}`),
     rows<StaffInviteRow>(url, headers, `staff_invites?select=id,name,email,invite_status&organisation_id=eq.${access.organisationId}`),
-    rows<UserRow>(url, headers, `users?select=id,email,name&organisation_id=eq.${access.organisationId}`)
+    rows<UserRow>(url, headers, `users?select=id,email,name&organisation_id=eq.${access.organisationId}`),
+    rows<{ id: string; roster_series_id: string }>(url, headers, `support_shifts?select=id,roster_series_id&organisation_id=eq.${access.organisationId}&roster_series_id=not.is.null`)
   ]);
+  const seriesByShift = new Map(seriesRows.map((row) => [row.id, row.roster_series_id]));
 
   const clientsById = new Map(clients.map((client) => [client.id, client]));
   const staffById = new Map(staff.map((worker) => [worker.id, worker]));
@@ -68,6 +71,7 @@ export async function GET(request: Request) {
         const client = clientsById.get(row.participant_id);
         return {
           id: row.id,
+          rosterSeriesId: seriesByShift.get(row.id),
           participantId: row.participant_id,
           participantName: client?.preferred_name || client?.name || "Client",
           participantPhotoPath: client?.profile_photo_path || undefined,
@@ -106,7 +110,10 @@ export async function POST(request: Request) {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return NextResponse.json({ error: "Roster saving is not configured." }, { status: 503 });
 
-  const shift = await request.json().catch(() => null) as RosterShift | null;
+  const body = await request.json().catch(() => null) as (RosterShift & {
+    series?: { operation: "create" | "edit"; id: string; frequency?: string; end?: string; future?: boolean; expectedIds?: string[] };
+  }) | null;
+  const shift = body;
   const validationError = validateShift(shift);
   if (validationError || !shift) return NextResponse.json({ error: validationError || "Shift details are required." }, { status: 400 });
 
@@ -122,6 +129,53 @@ export async function POST(request: Request) {
   const assignedWorkers = (shift.assignedWorkers?.length ? shift.assignedWorkers : [{ id: shift.workerId, name: shift.workerName }]).filter((worker) => worker.id);
   const resolvedAssignments = await resolveAssignedStaff(url, headers, access.organisationId, assignedWorkers);
   if (resolvedAssignments.error) return NextResponse.json({ error: resolvedAssignments.error }, { status: 404 });
+
+  if (body.series) {
+    const { series } = body;
+    if (!isUuid(series.id) || !isUuid(shift.id) ||
+      !["owner", "admin", "sole_provider"].includes(access.role) ||
+      !["create", "edit"].includes(series.operation)) {
+      return NextResponse.json({ error: "Organisation admin access and a valid recurring shift are required." }, { status: 403 });
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(shift.startTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(shift.endTime)) {
+      return NextResponse.json({ error: "Choose a valid start and finish time." }, { status: 400 });
+    }
+    const creating = series.operation === "create";
+    let dates: string[] = [];
+    try {
+      if (creating) dates = rosterRepeatDates(shift.shiftDate, series.end || "", series.frequency || "");
+    } catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : "Check the repeat dates." }, { status: 400 });
+    }
+    const expected = series.expectedIds || [];
+    if (!creating && (!Array.isArray(expected) || !expected.length || expected.length > 104 || !expected.every(isUuid))) {
+      return NextResponse.json({ error: "Refresh the affected shifts before saving." }, { status: 400 });
+    }
+    const response = await fetch(`${url}/rest/v1/rpc/save_roster_series_batch`, {
+      method: "POST", headers, cache: "no-store",
+      body: JSON.stringify({
+        org: access.organisationId, actor: access.userId, series: series.id,
+        target: creating ? null : shift.id, edit_future: series.future === true,
+        dates: dates.map((date) => toSydneyIso(date, shift.startTime)),
+        ends: dates.map((date) => toSydneyIso(date, shift.endTime)),
+        details: {
+          participant_id: shift.participantId, title: `${client.name} - ${shift.supportType}`,
+          support_type: shift.supportType, location: shift.location, service_location_id: shift.serviceLocationId || null,
+          start_time: shift.startTime, end_time: shift.endTime, instructions: shift.shiftInstructions,
+          ratio: shift.staffingRatio || "1:1"
+        },
+        assignments: resolvedAssignments.assignments.map((assignment) => ({
+          staff_user_id: assignment.staffUserId, staff_invite_id: assignment.staffInviteId
+        })),
+        expected_ids: expected
+      })
+    });
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null) as { code?: string; message?: string } | null;
+      return NextResponse.json({ error: problem?.code === "P0001" ? problem.message : "Recurring roster changes could not be saved. Check the roster migration and staff assignments." }, { status: 409 });
+    }
+    return NextResponse.json({ ok: true, count: await response.json() });
+  }
 
   const saved = await upsertShift(url, headers, access, shift);
   if (!saved.ok) return databaseError(saved, "The roster shift could not be saved.");
@@ -282,6 +336,10 @@ async function resolveAssignedStaff(url: string, headers: Record<string, string>
       .filter((assignment) => assignment.staffInviteId || assignment.staffUserId),
     error: ""
   };
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 }
 
 function validateShift(shift: RosterShift | null) {
