@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { BrainCircuit, Mail, Sparkles } from "lucide-react";
+import { ChevronDown, BrainCircuit, Mail, Sparkles } from "lucide-react";
 import { Card } from "@/components/ui";
 import { AvailabilityDocumentWorkflow } from "@/components/roster/AvailabilityDocumentWorkflow";
 import { StaffAvailabilityMap } from "@/components/roster/StaffAvailabilityMap";
@@ -87,20 +87,16 @@ export function RosterIntelligencePanel({
   }
 
   return (
-    <details id="roster-intelligence-panel" className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-      <summary className="cursor-pointer list-none">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-wide text-sea">Availability and AI tools</p>
-            <h2 className="mt-1 text-xl font-bold text-ink">Draft roster recommendations</h2>
-          </div>
-          <span className="flex gap-2">
-            <span className="rounded-md bg-teal-50 px-3 py-2 text-sm font-bold text-teal-900">{allDraftRecommendations.length} ready</span>
-            {allUncoveredShifts.length ? <span className="rounded-md bg-red-50 px-3 py-2 text-sm font-bold text-red-800">{allUncoveredShifts.length} need coverage</span> : null}
-          </span>
-        </div>
+    <details id="roster-intelligence-panel" className="group rounded-md border border-slate-200 bg-white">
+      <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+        Availability and coverage
+        <span className="ml-auto flex flex-wrap items-center gap-2 text-xs">
+          {allDraftRecommendations.length ? <span className="text-teal-800">{allDraftRecommendations.length} ready</span> : null}
+          {allUncoveredShifts.length ? <span className="text-red-800">{allUncoveredShifts.length} need coverage</span> : null}
+          <ChevronDown size={17} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+        </span>
       </summary>
-      <div className="mt-5 grid gap-5 xl:grid-cols-[0.9fr_1.1fr]">
+      <div className="grid gap-5 border-t border-slate-100 p-4 xl:grid-cols-[0.9fr_1.1fr]">
       <Card className="border-slate-200 shadow-none">
         <div className="flex items-start justify-between gap-3">
           <div><p className="text-sm font-semibold uppercase tracking-wide text-sea">Availability</p><h2 className="mt-1 text-xl font-bold text-ink">Staff availability</h2></div>
