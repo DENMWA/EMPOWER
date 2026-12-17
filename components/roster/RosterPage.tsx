@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Download, LayoutGrid, LockKeyhole, UserPlus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, Download, Upload } from "lucide-react";
 import { CreateRosterShiftModal } from "@/components/roster/CreateRosterShiftModal";
 import { EmployeeColourLegend } from "@/components/roster/EmployeeColourLegend";
 import { RosterDayView } from "@/components/roster/RosterDayView";
@@ -12,14 +12,13 @@ import { RosterIntelligencePanel } from "@/components/roster/RosterIntelligenceP
 import { RosterShiftModal } from "@/components/roster/RosterShiftModal";
 import { RosterStatusReports } from "@/components/roster/RosterStatusReports";
 import { RosterWeekView } from "@/components/roster/RosterWeekView";
-import { Card, PageHeader, Section } from "@/components/ui";
+import { PageHeader, Section } from "@/components/ui";
 import { getTenantClients } from "@/lib/client-records";
 import {
   filterRosterShifts,
   getRosterPlanningRange,
   getRosterRangeShifts,
   getRosterShiftConflicts,
-  getRosterSummary,
   getRosterCoverageColour,
   getShiftDurationHours,
   getShiftStaffLabel,
@@ -34,7 +33,6 @@ import {
   type RosterPlanningView,
   type RosterShift
 } from "@/lib/roster";
-import { cn } from "@/lib/utils";
 import { loadTenantRosterShifts, saveTenantRosterShift } from "@/lib/roster-cloud";
 import { getRosteringMode, rosteringModeOptions, type RosteringMode } from "@/lib/rostering-mode";
 import { getTenantStaffInvites, isStaffActiveForRostering } from "@/lib/staff-records";
@@ -56,7 +54,8 @@ export function RosterPage() {
   const [rosterToolsReady, setRosterToolsReady] = useState(false);
   const [rosteringMode, setRosteringModeState] = useState<RosteringMode>("built-in");
   const [organisationProfile, setOrganisationProfile] = useState<OrganisationProfile>(defaultOrganisationProfile);
-  const [coverageStats, setCoverageStats] = useState({ uncovered: 0, ready: 0 });
+  const [uncoveredCount, setUncoveredCount] = useState(0);
+  const updateCoverage = useCallback((uncovered: number) => setUncoveredCount(uncovered), []);
 
   useEffect(() => {
     Promise.all([loadTenantRosterShifts(), getTenantStaffInvites(), getTenantClients()]).then(([result, staff, clients]) => {
@@ -95,7 +94,6 @@ export function RosterPage() {
   }, [filters, selectedDate, shifts, view]);
   const rosterSheetShifts = useMemo(() => getRosterRangeShifts(shifts, selectedDate, view), [selectedDate, shifts, view]);
 
-  const summary = getRosterSummary(shifts);
   const rosterConflicts = shifts.flatMap((shift, index) => getRosterShiftConflicts(shift, shifts.slice(0, index)));
   const rosterWorkers = Array.from(new Map(shifts.flatMap((shift) => getShiftAssignedWorkers(shift)).map((worker) => [worker.id, worker])).values());
   const allRosterWorkers = Array.from(new Map([...staffOptions, ...rosterWorkers].filter((worker) => worker.id).map((worker) => [worker.id, worker])).values());
@@ -144,6 +142,8 @@ export function RosterPage() {
         shiftSignOffStatus: undefined,
         shiftSignOffNote: undefined,
         shiftSignedOffBy: undefined,
+        shiftApprovedAt: undefined,
+        shiftApprovedBy: undefined,
         progressNoteId: undefined
       });
     }
@@ -179,7 +179,7 @@ export function RosterPage() {
   }
 
   function openCreateShift(prefill?: { shiftDate?: string; workerIds?: string[] }) {
-    setShiftPrefill(prefill);
+    setShiftPrefill({ shiftDate: selectedDate, ...prefill });
     setCreating(true);
   }
 
@@ -261,7 +261,7 @@ export function RosterPage() {
   function startReplacementWorkflow(shiftId: string) {
     setReplacementShiftId(shiftId);
     setActiveShift(null);
-    setSyncMessage("Replacement recommendations are ready below. Review availability before sending requests.");
+    jumpToCoveragePanel();
   }
 
   function downloadRoster() {
@@ -301,220 +301,131 @@ export function RosterPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Admin scheduling"
-        title="Team scheduling and coverage calendar"
-        description={rosteringMode === "built-in" ? "Add roster shifts with service particulars, assign workers, review coverage, open shift details, and monitor documentation completion from one calendar." : rosteringMode === "imported" ? "Use an external roster, import shifts when needed, and keep notes, billing and reporting aligned in EmpowerNotes." : "Use manual shift details for notes, incidents, billing evidence and reports without running a full roster in EmpowerNotes."}
-        actions={
-          <>
-            <Link href="/admin/staff/new" className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink shadow-sm hover:border-teal-400">
-              <UserPlus size={18} aria-hidden="true" />Add staff
-            </Link>
-            {rosteringMode !== "imported" ? (
-              <button type="button" onClick={() => openCreateShift()} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-sea px-4 text-sm font-semibold text-white shadow-lift hover:bg-teal-800">
-                <CalendarPlus size={18} aria-hidden="true" />{rosteringMode === "manual" ? "Add manual shift" : "Add roster shift"}
-              </button>
-            ) : null}
-          </>
-        }
+        eyebrow="Admin"
+        title="Roster"
+        actions={rosteringMode === "imported" ? (
+          <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md bg-sea px-4 text-sm font-semibold text-white hover:bg-teal-800 focus-within:ring-2 focus-within:ring-teal-700 focus-within:ring-offset-2">
+            <Upload size={17} aria-hidden="true" />
+            Import roster CSV
+            <input type="file" accept=".csv,text/csv" className="sr-only" onChange={(event) => { void importRosterCsv(event.target.files?.[0]); event.target.value = ""; }} />
+          </label>
+        ) : (
+          <button type="button" onClick={() => openCreateShift()} className="inline-flex min-h-11 items-center gap-2 rounded-md bg-sea px-4 text-sm font-semibold text-white hover:bg-teal-800">
+            <CalendarPlus size={18} aria-hidden="true" />
+            {rosteringMode === "manual" ? "Add manual shift" : "Add shift"}
+          </button>
+        )}
       />
 
-      <Section className="space-y-6">
-        <Card className={syncMessage.toLowerCase().includes("could not") ? "border-red-200 bg-red-50" : "border-sky-100 bg-sky-50"}>
-          <p className="text-sm font-semibold text-slate-700">{syncMessage}</p>
-        </Card>
-        <Card className="border-sky-100 bg-white">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold uppercase tracking-wide text-sea">Rostering mode</p>
-              <h2 className="mt-1 text-xl font-bold text-ink">{rosterModeLabel}</h2>
-              <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-                {rosteringMode === "built-in"
-                  ? "EmpowerNotes is the active roster source. Use the calendar, staff availability and replacement tools here."
-                  : rosteringMode === "imported"
-                    ? "Keep the provider's existing roster platform as the source of truth, then import shifts here for documentation, reporting and billing evidence."
-                    : "Roster creation is optional. Staff can still document support by entering client, service, date and time details in their records."}
-              </p>
-            </div>
-            <Link href="/admin/settings" className="inline-flex min-h-10 items-center rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-ink hover:border-teal-400">Change mode</Link>
+      <Section className="min-w-0 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <button type="button" onClick={() => moveCalendar(-1)} className="grid size-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Previous ${view}`}>
+              <ChevronLeft size={18} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={() => jumpPlanningOffset(0)} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-teal-400">
+              Today
+            </button>
+            <button type="button" onClick={() => moveCalendar(1)} className="grid size-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Next ${view}`}>
+              <ChevronRight size={18} aria-hidden="true" />
+            </button>
+            <h2 className="text-base font-bold text-ink">{selectedDateLabel}</h2>
           </div>
-          {rosteringMode === "imported" ? (
-            <div className="mt-4 flex flex-wrap items-center gap-3 rounded-md border border-teal-100 bg-teal-50 p-3">
-              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md bg-sea px-4 text-sm font-semibold text-white shadow-lift hover:bg-teal-800">
-                <Download size={17} aria-hidden="true" />
-                Import roster CSV
-                <input type="file" accept=".csv,text/csv" className="sr-only" onChange={(event) => { void importRosterCsv(event.target.files?.[0]); event.target.value = ""; }} />
-              </label>
-              <p className="text-sm leading-6 text-teal-950">CSV headings can include date, start, end, client, staff, support type, location, ratio and instructions.</p>
-            </div>
-          ) : null}
-        </Card>
-        <Card className="border-teal-200 bg-teal-50">
-          <div className="flex flex-wrap items-start gap-3">
-            <span className="grid h-10 w-10 place-items-center rounded-md bg-white text-teal-800 shadow-sm">
-              <LockKeyhole size={20} aria-hidden="true" />
-            </span>
-            <div>
-              <h2 className="text-lg font-semibold text-ink">Admin-only access</h2>
-              <p className="mt-1 text-sm leading-6 text-slate-700">Roster planning and status reports are locked for admin users. Worker workflows stay focused on participants, notes, incidents, and documents.</p>
-            </div>
-          </div>
-        </Card>
-
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-          <Card><p className="text-sm font-medium text-slate-600">Today&apos;s rostered shifts</p><p className="mt-2 text-3xl font-bold text-ink">{summary.todayCount}</p></Card>
-          <Card><p className="text-sm font-medium text-slate-600">Shifts in progress</p><p className="mt-2 text-3xl font-bold text-sky-800">{summary.inProgress}</p></Card>
-          <Card><p className="text-sm font-medium text-slate-600">Completed needing notes</p><p className="mt-2 text-3xl font-bold text-amber-800">{summary.completedNeedingNotes}</p></Card>
-          <Card><p className="text-sm font-medium text-slate-600">Cancelled/no-show shifts</p><p className="mt-2 text-3xl font-bold text-red-700">{summary.cancelledOrNoShow}</p></Card>
-          <Card className={rosterConflicts.length ? "border-red-200 bg-red-50" : ""}><p className="text-sm font-medium text-slate-600">Staff conflicts</p><p className={cn("mt-2 text-3xl font-bold", rosterConflicts.length ? "text-red-700" : "text-emerald-700")}>{rosterConflicts.length}</p></Card>
+          <select aria-label="Calendar view" value={view} onChange={(event) => setView(event.target.value as RosterPlanningView)} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-ink">
+            <option value="day">Day</option>
+            <option value="week">Week</option>
+            <option value="fortnight">Fortnight</option>
+            <option value="month">Month</option>
+            <option value="quarter">Quarter</option>
+            <option value="year">Year</option>
+          </select>
         </div>
 
-        {coverageStats.uncovered > 0 ? (
-          <Card className="border-red-200 bg-red-50">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm font-semibold text-red-900">{coverageStats.uncovered} unassigned shift{coverageStats.uncovered === 1 ? "" : "s"} {coverageStats.uncovered === 1 ? "has" : "have"} no confirmed staff coverage.</p>
-              <button type="button" onClick={jumpToCoveragePanel} className="min-h-9 rounded-md bg-red-700 px-3 text-xs font-semibold text-white hover:bg-red-800">Review coverage gaps</button>
-            </div>
-          </Card>
+        {syncMessage && syncMessage !== "Roster connected to workspace." ? (
+          <p role="status" className="text-sm text-slate-700">{syncMessage}</p>
         ) : null}
 
-        {rosterConflicts.length ? (
-          <Card className="border-red-200 bg-red-50">
-            <h2 className="font-semibold text-red-900">Existing roster conflicts need review</h2>
-            <div className="mt-2 space-y-1 text-sm text-red-800">
-              {rosterConflicts.map(({ workerId, workerName, candidateShift, existingShift }, index) => (
-                <p key={`${workerId}-${existingShift.id}-${index}`}>{workerName}: {existingShift.participantName} {existingShift.startTime}-{existingShift.endTime} overlaps {candidateShift.participantName} {candidateShift.startTime}-{candidateShift.endTime} on {existingShift.shiftDate}.</p>
-              ))}
-            </div>
-          </Card>
-        ) : null}
-
-        <Card className="grid gap-5 lg:grid-cols-[1fr_auto] lg:items-end">
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-wide text-sea">Calendar period</p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button type="button" onClick={() => moveCalendar(-1)} className="grid h-10 w-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Previous ${view}`}>
-                <ChevronLeft size={18} aria-hidden="true" />
-              </button>
-              <button type="button" onClick={() => setSelectedDate(toDateKey(new Date()))} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-teal-400">
-                Today
-              </button>
-              <button type="button" onClick={() => moveCalendar(1)} className="grid h-10 w-10 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 hover:border-teal-400" aria-label={`Next ${view}`}>
-                <ChevronRight size={18} aria-hidden="true" />
-              </button>
-              <h2 className="ml-1 text-xl font-bold text-ink">{selectedDateLabel}</h2>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <button type="button" onClick={() => void copyLastWeek()} className="mt-auto inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink shadow-sm hover:border-teal-400">
-              <CalendarPlus size={17} aria-hidden="true" />Copy last week
-            </button>
-            <button type="button" onClick={downloadRoster} className="mt-auto inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink shadow-sm hover:border-teal-400">
-              <Download size={17} aria-hidden="true" />Download PDF roster
-            </button>
-            <label className="grid gap-1 text-sm font-medium text-slate-700">
-              Date
-              <input type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} className="min-h-11 rounded-md border border-slate-300 px-3" />
-            </label>
-            <div className="grid grid-cols-2 rounded-md border border-slate-300 bg-white p-1 sm:grid-cols-5" aria-label="Roster planning range">
-              {(["week", "fortnight", "month", "quarter", "year"] as const).map((range) => (
-                <button
-                  key={range}
-                  type="button"
-                  onClick={() => setView(range)}
-                  className={cn("inline-flex min-h-10 items-center justify-center gap-2 rounded-md px-3 text-sm font-semibold capitalize", view === range ? "bg-ink text-white" : "text-slate-700 hover:bg-slate-50")}
-                >
-                  {range === "week" ? <LayoutGrid size={17} aria-hidden="true" /> : range === "month" ? <CalendarDays size={17} aria-hidden="true" /> : null}
-                  {range}
-                </button>
-              ))}
-            </div>
-          </div>
-        </Card>
-
-        <details className="rounded-md border border-slate-200 bg-white p-4 shadow-sm">
-          <summary className="cursor-pointer list-none">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-semibold uppercase tracking-wide text-sea">Roster controls</p>
-                <h2 className="mt-1 text-lg font-bold text-ink">Filters, legend and reports</h2>
-              </div>
-              <span className="rounded-md bg-slate-100 px-3 py-2 text-sm font-bold text-slate-700">Open</span>
-            </div>
-          </summary>
-          <div className="mt-5 space-y-4">
-            <Card className="border-slate-200 shadow-none">
-              <p className="text-sm font-semibold uppercase tracking-wide text-sea">Worker allocation</p>
-              <div className="mt-3"><EmployeeColourLegend workers={allRosterWorkers} /></div>
-            </Card>
-
-            <Card className="border-slate-200 shadow-none">
-              <p className="text-sm font-semibold uppercase tracking-wide text-sea">Roster coverage colours</p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-3">
-                <div className="flex items-center gap-2 rounded-md bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-950"><span className="h-3 w-3 rounded-full bg-sky-500" aria-hidden="true" />Assigned shift</div>
-                <div className="flex items-center gap-2 rounded-md bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-950"><span className="h-3 w-3 rounded-full bg-amber-500" aria-hidden="true" />Unassigned shift</div>
-                <div className="flex items-center gap-2 rounded-md bg-red-50 px-3 py-2 text-sm font-semibold text-red-950"><span className="h-3 w-3 rounded-full bg-red-500" aria-hidden="true" />Vacant or cancelled</div>
-              </div>
-            </Card>
-
-            <RosterFilters filters={filters} onChange={setFilters} workers={allRosterWorkers} serviceLocations={rosterLocations} />
-
-            <RosterStatusReports shifts={shifts} selectedDate={selectedDate} />
-          </div>
-        </details>
-
-        {rosteringMode !== "manual" && rosterToolsReady ? (
-          <RosterIntelligencePanel shifts={shifts} selectedDate={selectedDate} replacementShiftId={replacementShiftId} onAssign={assignRecommendedWorker} onCoverageChange={(uncovered, ready) => setCoverageStats({ uncovered, ready })} />
-        ) : rosteringMode !== "manual" ? (
-          <Card>
-            <p className="text-sm font-semibold uppercase tracking-wide text-sea">Roster intelligence</p>
-            <p className="mt-2 text-sm text-slate-600">Preparing availability and replacement insights.</p>
-          </Card>
-        ) : (
-          <Card>
-            <p className="text-sm font-semibold uppercase tracking-wide text-sea">Manual shift details</p>
-            <p className="mt-2 text-sm leading-6 text-slate-600">Roster intelligence is paused in manual mode. Use progress notes and incident forms to capture service date, time, client and support details.</p>
-          </Card>
-        )}
-
-        {view === "week" || view === "fortnight" ? (
-          <Card className="border-sky-200 bg-sky-50">
-            <div className="grid gap-4 lg:grid-cols-[1fr_auto] lg:items-center">
-              <div>
-                <p className="text-sm font-semibold uppercase tracking-wide text-sky-800">Roster sheet navigator</p>
-                <h2 className="mt-1 text-xl font-bold text-ink">{view === "week" ? "Move calendar roster by week" : "Move calendar roster by fortnight"}</h2>
-                <label className="mt-3 grid max-w-3xl gap-2 text-sm font-medium text-slate-700">
-                  {planningOffsetWeeks === 0 ? "Current roster week" : `${planningOffsetWeeks} week${planningOffsetWeeks === 1 ? "" : "s"} ahead`}
-                  <input
-                    type="range"
-                    min="0"
-                    max="52"
-                    step={view === "fortnight" ? "2" : "1"}
-                    value={planningOffsetWeeks}
-                    onChange={(event) => jumpPlanningOffset(Number(event.target.value))}
-                    className="w-full accent-teal-700"
-                  />
-                </label>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => jumpPlanningOffset(0)} className="min-h-10 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-teal-400">Current week</button>
-                <button type="button" onClick={() => moveCalendar(-1)} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-teal-400">
-                  <ChevronLeft size={16} aria-hidden="true" />Previous
-                </button>
-                <button type="button" onClick={() => moveCalendar(1)} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:border-teal-400">
-                  Next<ChevronRight size={16} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </Card>
+        {uncoveredCount > 0 && rosteringMode !== "manual" ? (
+          <button type="button" onClick={jumpToCoveragePanel} className="min-h-10 rounded-md border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-800 hover:bg-red-100">
+            Review {uncoveredCount} coverage {uncoveredCount === 1 ? "gap" : "gaps"}
+          </button>
         ) : null}
 
         {view === "day" ? (
           <RosterDayView date={selectedDate} shifts={visibleShifts} onOpenShift={setActiveShift} />
         ) : view === "week" || view === "fortnight" ? (
-          <RosterWeekView selectedDate={selectedDate} span={view} shifts={rosterSheetShifts} workers={allRosterWorkers} onOpenShift={setActiveShift} onCreateShift={({ shiftDate, workerId }) => openCreateShift({ shiftDate, workerIds: workerId ? [workerId] : [] })} />
+          <RosterWeekView
+            selectedDate={selectedDate}
+            span={view}
+            shifts={visibleShifts}
+            workers={filters.workerId === "all" ? allRosterWorkers : allRosterWorkers.filter((worker) => worker.id === filters.workerId)}
+            onOpenShift={setActiveShift}
+            onCreateShift={({ shiftDate, workerId }) => openCreateShift({ shiftDate, workerIds: workerId ? [workerId] : [] })}
+          />
         ) : (
           <RosterPlanningOverview selectedDate={selectedDate} view={view} shifts={visibleShifts} onSelectDate={openWeek} />
         )}
+
+        <details className="group rounded-md border border-slate-200 bg-white">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+            Filters and calendar tools
+            <ChevronDown size={17} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="space-y-4 border-t border-slate-100 p-4">
+            <RosterFilters filters={filters} onChange={setFilters} workers={allRosterWorkers} serviceLocations={rosterLocations} />
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="grid gap-1 text-sm font-medium text-slate-700">
+                Go to date
+                <input type="date" value={selectedDate} onChange={(event) => { if (event.target.value) setSelectedDate(event.target.value); }} className="min-h-10 rounded-md border border-slate-300 px-3" />
+              </label>
+              <button type="button" onClick={() => void copyLastWeek()} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm font-semibold text-ink hover:border-teal-400">
+                <CalendarPlus size={17} aria-hidden="true" />Copy last week
+              </button>
+              <button type="button" onClick={downloadRoster} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-slate-300 px-3 text-sm font-semibold text-ink hover:border-teal-400">
+                <Download size={17} aria-hidden="true" />Download PDF roster
+              </button>
+            </div>
+            {view === "week" || view === "fortnight" ? (
+              <label className="grid max-w-sm gap-2 text-sm font-medium text-slate-700">
+                {planningOffsetWeeks === 0 ? "Plan ahead from this week" : `${planningOffsetWeeks} weeks ahead`}
+                <input type="range" min="0" max="52" step={view === "fortnight" ? "2" : "1"} value={planningOffsetWeeks}
+                  onChange={(event) => jumpPlanningOffset(Number(event.target.value))} className="w-full accent-teal-700" />
+              </label>
+            ) : null}
+            <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs font-medium">
+              <span className="text-sky-800">Blue: Assigned</span>
+              <span className="text-amber-800">Yellow: Unassigned</span>
+              <span className="text-red-800">Red: Vacant or cancelled</span>
+            </div>
+            <EmployeeColourLegend workers={allRosterWorkers} />
+            <Link href="/admin/settings?section=rostering" className="inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 underline underline-offset-2">
+              Roster source: {rosterModeLabel}
+            </Link>
+            {rosteringMode === "imported" ? <p className="text-sm text-slate-600">CSV columns: date, start, end, client, staff, support type, location, ratio and instructions.</p> : null}
+          </div>
+        </details>
+
+        {rosteringMode !== "manual" && rosterToolsReady ? (
+          <RosterIntelligencePanel shifts={shifts} selectedDate={selectedDate} replacementShiftId={replacementShiftId} onAssign={assignRecommendedWorker} onCoverageChange={updateCoverage} />
+        ) : null}
+
+        <details className="group rounded-md border border-slate-200 bg-white">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+            Reports and conflicts
+            {rosterConflicts.length ? <span className="ml-auto text-xs font-semibold text-red-800">{rosterConflicts.length} to review</span> : null}
+            <ChevronDown size={17} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="space-y-4 border-t border-slate-100 p-4">
+            {rosterConflicts.length ? (
+              <ul className="space-y-2 text-sm text-red-800">
+                {rosterConflicts.map(({ workerId, workerName, candidateShift, existingShift }, index) => (
+                  <li key={`${workerId}-${existingShift.id}-${index}`}>{workerName}: {existingShift.participantName} {existingShift.startTime}-{existingShift.endTime} overlaps {candidateShift.participantName} {candidateShift.startTime}-{candidateShift.endTime} on {existingShift.shiftDate}.</li>
+                ))}
+              </ul>
+            ) : null}
+            <RosterStatusReports shifts={shifts} selectedDate={selectedDate} />
+          </div>
+        </details>
       </Section>
 
       <RosterShiftModal
