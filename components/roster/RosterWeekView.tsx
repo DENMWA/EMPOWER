@@ -44,36 +44,34 @@ export function RosterWeekView({
     hours: getShiftHours(shifts.filter((shift) => shift.shiftDate === day.dateKey))
   }));
   const periodHours = getShiftHours(shifts);
+  const periodVacancies = shifts.filter(needsCoverage).length;
 
   return (
     <div className="overflow-x-auto rounded-md border border-slate-200 bg-white shadow-sm">
       <div className={cn(span === "fortnight" ? "min-w-[1960px]" : "min-w-[1120px]")}>
         <div className={cn("grid border-b border-slate-200 bg-slate-100 text-ink", dayColumns)}>
-          <div className="px-3 py-3 text-sm font-bold">Staff / coverage</div>
+          <div className="sticky left-0 z-10 bg-teal-100 px-3 py-3 text-sm font-bold text-teal-950">Staff / coverage</div>
           {days.map((day, index) => (
             <div key={day.dateKey} className={cn("border-l border-slate-200/80 px-3 py-3 text-center", dayTints[index % dayTints.length].heading)}>
               <p className="text-sm font-bold">{day.label}</p>
               <p className="text-xs text-slate-600">{day.shortDate}</p>
             </div>
           ))}
-          <div className="border-l border-slate-200/80 px-3 py-3 text-center text-sm font-bold">Shifts</div>
-          <div className="border-l border-slate-200/80 px-3 py-3 text-center text-sm font-bold">Hours</div>
-          <div className="border-l border-slate-200/80 px-3 py-3 text-center text-sm font-bold">Vacant</div>
+          <div className="border-l border-sky-200 bg-sky-100 px-3 py-3 text-center text-sm font-bold text-sky-950">Shifts</div>
+          <div className="border-l border-violet-200 bg-violet-100 px-3 py-3 text-center text-sm font-bold text-violet-950">Hours</div>
+          <div className="border-l border-rose-200 bg-rose-100 px-3 py-3 text-center text-sm font-bold text-rose-950">Vacant</div>
         </div>
 
         {rows.length ? rows.map((row, rowIndex) => {
           const rowActiveShifts = row.shifts.filter((shift) => shift.status !== "Cancelled" && shift.status !== "No Show").length;
           const rowHours = getShiftHours(row.shifts);
-          const rowVacantShifts = row.shifts.filter((shift) => {
-            const colour = getRosterCoverageColour(shift);
-            return colour.label === "Vacant / cancelled" || colour.label === "Unassigned";
-          }).length;
+          const rowVacantShifts = row.shifts.filter(needsCoverage).length;
 
           return (
             <div key={row.id} className={cn("grid border-b border-slate-100", dayColumns, rowIndex % 2 ? "bg-slate-50/60" : "bg-white")}>
-              <div className="sticky left-0 z-10 border-r border-slate-200 bg-inherit px-3 py-3">
+              <div className={cn("sticky left-0 z-10 border-r border-slate-200 px-3 py-3", row.id === "unassigned" ? "bg-amber-50" : rowIndex % 2 ? "bg-teal-50" : "bg-[#f2faf8]")}>
                 <p className="text-sm font-bold text-ink">{row.name}</p>
-                <p className="mt-1 text-xs font-medium text-slate-500">{row.id === "unassigned" ? "Needs allocation" : "Rostered worker"}</p>
+                <p className={cn("mt-1 text-xs font-medium", row.id === "unassigned" ? "text-amber-900" : "text-teal-800")}>{row.id === "unassigned" ? "Needs allocation" : "Rostered worker"}</p>
               </div>
 
               {days.map((day, index) => {
@@ -116,16 +114,16 @@ export function RosterWeekView({
                 );
               })}
 
-              <div className="grid place-items-center border-r border-slate-100 px-2 py-3 text-lg font-bold text-ink">{rowActiveShifts}</div>
-              <div className="grid place-items-center border-r border-slate-100 px-2 py-3 text-lg font-bold text-teal-800">{formatHours(rowHours)}</div>
-              <div className={cn("grid place-items-center px-2 py-3 text-lg font-bold", rowVacantShifts ? "text-red-700" : "text-slate-500")}>{rowVacantShifts}</div>
+              <div className="grid place-items-center border-r border-sky-100 bg-sky-50 px-2 py-3 text-lg font-bold tabular-nums text-sky-900">{rowActiveShifts}</div>
+              <div className="grid place-items-center border-r border-violet-100 bg-violet-50 px-2 py-3 text-lg font-bold tabular-nums text-violet-900">{formatHours(rowHours)}</div>
+              <div className={cn("grid place-items-center px-2 py-3 text-lg font-bold tabular-nums", rowVacantShifts ? "bg-rose-100 text-rose-900" : "bg-rose-50 text-slate-600")}>{rowVacantShifts}</div>
             </div>
           );
         }) : null}
 
         {rows.length ? (
           <div className={cn("grid border-t border-slate-300 bg-slate-100", dayColumns)}>
-            <div className="sticky left-0 z-10 border-r border-slate-300 bg-slate-100 px-3 py-3">
+            <div className="sticky left-0 z-10 border-r border-teal-200 bg-teal-100 px-3 py-3">
               <p className="text-sm font-bold text-ink">Total hours</p>
               <p className="mt-1 text-xs font-medium text-slate-600">{span === "fortnight" ? "Fortnight roster total" : "Weekly roster total"}</p>
             </div>
@@ -134,9 +132,9 @@ export function RosterWeekView({
                 {formatHours(day.hours)}
               </div>
             ))}
-            <div className="grid place-items-center border-r border-slate-300 px-2 py-3 text-sm font-bold text-slate-700">{shifts.length}</div>
-            <div className="grid place-items-center border-r border-slate-300 px-2 py-3 text-lg font-black text-teal-900">{formatHours(periodHours)}</div>
-            <div className="grid place-items-center px-2 py-3 text-sm font-bold text-slate-700">-</div>
+            <div className="grid place-items-center border-r border-sky-200 bg-sky-100 px-2 py-3 text-sm font-bold tabular-nums text-sky-950">{shifts.length}</div>
+            <div className="grid place-items-center border-r border-violet-200 bg-violet-100 px-2 py-3 text-lg font-bold tabular-nums text-violet-950">{formatHours(periodHours)}</div>
+            <div className={cn("grid place-items-center px-2 py-3 text-sm font-bold tabular-nums", periodVacancies ? "bg-rose-200 text-rose-950" : "bg-rose-100 text-slate-600")}>{periodVacancies}</div>
           </div>
         ) : (
           <div className="grid min-h-40 place-items-center text-center">
@@ -181,6 +179,11 @@ function getRosterRows(shifts: RosterShift[], workers: Array<{ id: string; name:
     if (b.id === "unassigned") return 1;
     return a.name.localeCompare(b.name);
   });
+}
+
+function needsCoverage(shift: RosterShift) {
+  const { label } = getRosterCoverageColour(shift);
+  return label === "Vacant / cancelled" || label === "Unassigned";
 }
 
 function getShiftHours(shifts: RosterShift[]) {
