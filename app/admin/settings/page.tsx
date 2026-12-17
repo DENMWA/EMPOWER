@@ -1,3 +1,4 @@
+import { XeroPayrollPanel } from "@/components/admin/XeroPayrollPanel";
 import { AdminGate } from "@/components/admin/AdminGate";
 import { OrganisationBrandingForm } from "@/components/admin/OrganisationBrandingForm";
 import { PresentationModeCard } from "@/components/admin/PresentationModeCard";
@@ -31,6 +32,7 @@ export default function AdminSettingsPage() {
         <OrganisationBrandingForm />
         <PresentationModeCard />
         <RosteringModeSettings />
+        <XeroPayrollPanel />
         <ProgressIntelligenceSettings />
         <DataLifecyclePanel />
         {settings.map((item) => (
