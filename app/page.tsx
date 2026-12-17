@@ -121,13 +121,13 @@ export default function HomePage() {
           <div className="flex min-w-0 items-start gap-3">
             <Link2 size={21} className="mt-0.5 shrink-0 text-teal-800" aria-hidden="true" />
             <div className="min-w-0">
-              <h2 id="xero-payroll-heading" className="font-bold text-ink">Xero Payroll pilot</h2>
+              <h2 id="xero-payroll-heading" className="font-bold text-ink">Xero Payroll integration</h2>
               <p className="mt-1 text-sm leading-6 text-slate-700">
-                Trial sending approved staff hours from EmpowerNotes to Xero Payroll as draft timesheets.
+                Send approved staff hours from EmpowerNotes to Xero Payroll as draft timesheets.
               </p>
             </div>
           </div>
-          <ButtonLink href="/contact" variant="secondary">Ask about the Xero pilot</ButtonLink>
+          <ButtonLink href="/contact" variant="secondary">Ask about Xero integration</ButtonLink>
         </div>
       </section>
 
