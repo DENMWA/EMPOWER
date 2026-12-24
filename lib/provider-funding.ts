@@ -41,16 +41,15 @@ function group(rows:Row[], key:(date:string)=>string) {
 export function projectFunding(input:Inputs,today:string) {
   const services=distinct(input.shifts), allocations=new Map(input.allocations.map((a)=>[a.id,a])), byId=new Map(services.map((s)=>[s.id,s]));
   const linked=(s:Service)=>{const a=allocations.get(s.allocation_id??"");return a&&within(s.day,a)?a.id:null;};
-  const invoiced=new Map<string,number>(), extras=new Map<string,Invoice[]>();
+  const invoiced=new Map<string,number>();
   let unresolvedInvoices=0,unresolvedCents=0;
   for(const i of distinct(input.invoices)){
     const s=byId.get(i.shift_id??""),a=s?allocations.get(linked(s)??""):undefined;
     if(s&&a&&within(i.service_day,a)&&(!i.agreement_item_id||i.agreement_item_id===a.agreement_item_id)){
       invoiced.set(s.id,(invoiced.get(s.id)??0)+i.amount_cents);continue;
     }
-    const candidates=i.shift_id===null&&i.agreement_item_id?input.allocations.filter((a)=>a.agreement_item_id===i.agreement_item_id&&within(i.service_day,a)):[];
-    if(candidates.length===1){const id=candidates[0].id;extras.set(id,[...(extras.get(id)??[]),i]);}
-    else {unresolvedInvoices++;unresolvedCents+=i.amount_cents;}
+    // Without a service link this may be the same support already in the forecast.
+    unresolvedInvoices++;unresolvedCents+=i.amount_cents;
   }
   const periods=input.allocations.map((a)=>{
     const start=days(a.period_start),end=days(a.period_end);
@@ -65,7 +64,6 @@ export function projectFunding(input:Inputs,today:string) {
         scheduledMinutes[pos]+=planned;r.scheduled+=Math.max(0,cost(planned,a.forecast_rate_cents)-Math.max(0,billed));
       } else r.unverified++;
     }
-    for(const i of extras.get(a.id)??[])rows[days(i.service_day)-start].invoiced+=i.amount_cents;
     for(let k=0;k<rows.length;k+=a.interval_days){
       const cycle=rows.slice(k,k+a.interval_days),last=cycle[cycle.length-1];
       last.required=Math.round(a.required_minutes*cycle.length/a.interval_days);
