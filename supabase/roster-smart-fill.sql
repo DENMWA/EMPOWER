@@ -365,8 +365,10 @@ begin
       if tg_op = 'DELETE' then return old; else return new; end if;
     end if;
     protected := exists(select 1 from smart_fill_slots where organisation_id = tenant and shift_id = target);
-    if tg_op = 'UPDATE' and tg_table_name = 'shift_staff' and new.shift_id <> old.shift_id then
-      protected := protected or exists(select 1 from smart_fill_slots where organisation_id = tenant and shift_id = old.shift_id);
+    if tg_table_name = 'shift_staff' and tg_op = 'UPDATE' then
+      if new.shift_id <> old.shift_id then
+        protected := protected or exists(select 1 from smart_fill_slots where organisation_id = tenant and shift_id = old.shift_id);
+      end if;
     end if;
     if protected then
       if tg_table_name = 'shift_staff' and tg_op = 'UPDATE' then
@@ -796,8 +798,10 @@ grant execute on function public.smart_fill_command(uuid,uuid,text,jsonb), publi
   public.smart_fill_valid_worker(uuid,uuid), public.smart_fill_eligible(public.smart_fill_slots,uuid,boolean),
   public.smart_fill_handoff(uuid,text,timestamptz), public.smart_fill_audit(uuid,uuid,text,uuid,jsonb),
   public.smart_fill_local_range(timestamptz,timestamptz,text),public.smart_fill_now() to service_role;
-select pg_notify('pgrst','reload schema');
-commit;
 drop trigger if exists smart_fill_guard_roster_shift on public.support_shifts;
 create trigger smart_fill_guard_roster_shift before update or delete on public.support_shifts
 for each row execute function public.smart_fill_guard_roster();
+
+
+select pg_notify('pgrst','reload schema');
+commit;
