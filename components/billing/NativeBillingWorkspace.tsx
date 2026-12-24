@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Eye, FileDown, Plus, ReceiptText, Save, ShieldAlert } from "lucide-react";
 import { Card, StatusBadge } from "@/components/ui";
+import { SilReconciliationPilot } from "@/components/billing/SilReconciliationPilot";
 import { ClientIdentity } from "@/components/participants/PrivateClientPhoto";
 import { getTenantClients, type ClientRecord } from "@/lib/client-records";
 import { getTenantRetainedRecords, type RetainedRecord } from "@/lib/retained-records";
@@ -1254,6 +1255,8 @@ export function NativeBillingWorkspace() {
           </div>
         </details>
       </div>
+
+      {process.env.NEXT_PUBLIC_ENABLE_SIL_RECONCILIATION_PILOT === "true" && selectedAgreement && <SilReconciliationPilot key={selectedAgreement.id} agreement={selectedAgreement} records={records} rosterShifts={rosterServices} />}
 
       <div className="grid gap-3 lg:grid-cols-2">
         <details className="rounded-md border border-slate-200 bg-white p-4">
