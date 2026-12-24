@@ -164,6 +164,15 @@ test("the live developer console preserves every established operational workspa
   assert.match(shell, /\["Trial Run", "trial"\]/);
 });
 
+function assertScheduledOnlyOutsideRosterPilot(value, expected) {
+  const config = JSON.parse(value);
+  if (config.git?.deploymentEnabled?.["staging/roster"] === false) {
+    assert.deepEqual(config.crons, [], "The isolated roster preview may not install platform schedules");
+  } else {
+    assert.match(value, expected);
+  }
+}
+
 test("platform visual intelligence uses live ledgers and daily non-clinical snapshots", async () => {
   const [charts, dashboard, operations, cron, migration, vercel] = await Promise.all([
     source("components/platform/PlatformVisualIntelligence.tsx"),
@@ -184,7 +193,7 @@ test("platform visual intelligence uses live ledgers and daily non-clinical snap
   assert.match(cron, /platform_metric_snapshots\?on_conflict=snapshot_date,organisation_id/);
   assert.match(migration, /Contains no participant names, notes, diagnoses or document content/);
   assert.match(migration, /revoke all on public\.platform_metric_snapshots from anon, authenticated/);
-  assert.match(vercel, /api\/cron\/platform-metrics/);
+  assertScheduledOnlyOutsideRosterPilot(vercel, /api\/cron\/platform-metrics/);
 });
 
 test("system health monitoring is owner-only and read-only", async () => {
@@ -205,7 +214,7 @@ test("background health monitoring requires a cron secret and isolates incident 
   assert.match(policy, /revoke all on table public\.platform_health_incidents from anon, authenticated/);
 });
 
-test("document expiry alerts are tenant scoped, deduplicated and cron protected", async()=>{const[route,policy,ui,vercel]=await Promise.all([source("app/api/cron/document-expiry/route.ts"),source("supabase/document-expiry-notifications.sql"),source("components/admin/DocumentExpiryAlerts.tsx"),source("vercel.json")]);assert.match(route,/CRON_SECRET/);assert.match(route,/SUPABASE_SERVICE_ROLE_KEY/);assert.match(route,/RESEND_API_KEY/);assert.match(policy,/unique \(organisation_id, document_id, reminder_stage, expiry_date\)/);assert.match(policy,/enable row level security/);assert.match(policy,/current_user_organisation_id/);assert.match(ui,/Acknowledge/);assert.match(vercel,/api\/cron\/document-expiry/)});
+test("document expiry alerts are tenant scoped, deduplicated and cron protected", async()=>{const[route,policy,ui,vercel]=await Promise.all([source("app/api/cron/document-expiry/route.ts"),source("supabase/document-expiry-notifications.sql"),source("components/admin/DocumentExpiryAlerts.tsx"),source("vercel.json")]);assert.match(route,/CRON_SECRET/);assert.match(route,/SUPABASE_SERVICE_ROLE_KEY/);assert.match(route,/RESEND_API_KEY/);assert.match(policy,/unique \(organisation_id, document_id, reminder_stage, expiry_date\)/);assert.match(policy,/enable row level security/);assert.match(policy,/current_user_organisation_id/);assert.match(ui,/Acknowledge/);assertScheduledOnlyOutsideRosterPilot(vercel, /api\/cron\/document-expiry/)});
 
 test("retention scanning is review-first, legal-hold aware and privileged", async () => {
   const [migration, cron, route, panel, vercel, docs] = await Promise.all([
@@ -228,7 +237,7 @@ test("retention scanning is review-first, legal-hold aware and privileged", asyn
   assert.match(route, /An active legal hold blocks this action/);
   assert.match(panel, /Retention and legal holds/);
   assert.match(panel, /Approved destructive jobs remain paused/);
-  assert.match(vercel, /api\/cron\/retention-review/);
+  assertScheduledOnlyOutsideRosterPilot(vercel, /api\/cron\/retention-review/);
   assert.match(docs, /Execution remains disabled/);
 });
 
@@ -1321,7 +1330,7 @@ test("official NDIS pricing updates remain draft until the platform owner publis
   assert.match(panel, /Publish reviewed version/);
   assert.match(migration, /enable row level security/);
   assert.match(migration, /revoke all .* from anon, authenticated/);
-  assert.match(vercel, /ndis-pricing-monitor/);
+  assertScheduledOnlyOutsideRosterPilot(vercel, /ndis-pricing-monitor/);
 });
 
 test("official NDIS XLSX catalogues are parsed into reviewed drafts before publication", async () => {
