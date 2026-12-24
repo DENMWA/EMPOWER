@@ -8,7 +8,7 @@ import { numericInput, reconcileSilWeek, summarizeSilInvoiceRecords, weekEnd, ty
 const aud = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" });
 const dollars = (n: number | null) => n === null ? "Not established" : aud.format(n);
 const hours = (n: number | null) => n === null ? "Not established" : `${n} h`;
-const field = "min-h-11 rounded-md border border-slate-300 bg-white px-3 font-normal text-ink";
+const field = "w-full min-w-0 max-w-full min-h-11 rounded-md border border-slate-300 bg-white px-3 font-normal text-ink";
 
 type Draft = {
   method: SilClaimingMethod; itemId: string; plannedHours: string; verifiedHours: string;
@@ -43,18 +43,19 @@ export function SilReconciliationPilot({ agreement, records, rosterShifts }: { a
       <p className="text-sm text-slate-600">Review only, for this agreement and one week. Inputs are temporary; nothing is saved, invoiced or claimed. Confirm the regular SIL claiming method, not the invoice frequency.</p>
       <p className="text-sm font-semibold text-ink">{agreement.agreementName} · {agreement.participantName}</p>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="grid gap-1 text-sm font-semibold">Week starting<input type="date" className={field} value={start} onChange={e => setStart(e.target.value)} /></label>
-        <label className="grid gap-1 text-sm font-semibold">Regular SIL claiming method<select className={field} value={draft.method} onChange={e => set({ method: e.target.value as SilClaimingMethod, itemId: "", plannedUnits: "", verifiedUnits: "" })}>
+        <label className="grid min-w-0 gap-1 text-sm font-semibold">Week starting<input type="date" className={field} value={start} onChange={e => setStart(e.target.value)} /></label>
+        <label className="grid min-w-0 gap-1 text-sm font-semibold">Regular SIL claiming method<select className={field} value={draft.method} onChange={e => set({ method: e.target.value as SilClaimingMethod, itemId: "", plannedUnits: "", verifiedUnits: "" })}>
           <option value="unknown">Not confirmed</option><option value="weekly">Weekly bundled SIL</option><option value="hourly">Hourly SIL</option>
         </select></label>
       </div>
       <p className="text-xs text-slate-600">Period ends {weekEnd(start) || "—"}. Choose a complete agreed week.</p>
       {!result.fullWeek && <p role="status" className="text-sm font-semibold text-amber-900">The chosen week is outside the agreement or spans its boundary. Forecast is withheld.</p>}
-      {draft.method !== "unknown" && <label className="grid gap-1 text-sm font-semibold">Confirmed regular SIL agreement item
+      {draft.method !== "unknown" && <label className="grid min-w-0 gap-1 text-sm font-semibold">Confirmed regular SIL agreement item
         <select className={field} value={draft.itemId} onChange={e => set({ itemId: e.target.value })}>
           <option value="">Select explicitly (no automatic match)</option>
           {items.map(i => <option key={i.id} value={i.id}>{i.supportItemNumber} · {i.supportItemName} · {aud.format(i.agreedRate)}/{i.unitType}</option>)}
         </select>
+        {item && <span className="break-words text-xs font-normal text-slate-600">{item.supportItemNumber} · {item.supportItemName} · {aud.format(item.agreedRate)}/{item.unitType}</span>}
       </label>}
       <p className="text-sm text-slate-600">{rosterRows.length ? `${rosterRows.length} loaded participant roster records begin in this period (${cancelled} cancelled/no-show). These are scheduling records, not verified regular SIL delivery.` : "No participant roster records loaded for this period; support requirements are not established."}</p>
       <p className="text-xs text-slate-600">One regular SIL item only in this pilot. If different rates, irregular supports, or shared staffing apply, confirm eligible units separately; do not use worker hours as participant units. If an item is missing, leave it unresolved.</p>
@@ -95,7 +96,7 @@ export function SilReconciliationPilot({ agreement, records, rosterShifts }: { a
 }
 
 function NumberField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  return <label className="grid gap-1 text-sm font-semibold">{label}<input className={field} type="number" min="0" step="0.01" value={value} onChange={e => onChange(e.target.value)} placeholder="Not established" /></label>;
+  return <label className="grid min-w-0 gap-1 text-sm font-semibold">{label}<input className={field} type="number" min="0" step="0.01" value={value} onChange={e => onChange(e.target.value)} placeholder="Not established" /></label>;
 }
 function Value({ label, value }: { label: string; value: string }) {
   return <div className="rounded-md bg-slate-50 p-3 text-sm"><p className="text-slate-600">{label}</p><p className="mt-1 font-semibold text-ink">{value}</p></div>;

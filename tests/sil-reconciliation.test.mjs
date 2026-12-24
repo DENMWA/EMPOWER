@@ -65,6 +65,7 @@ test("pilot is off by default in existing gated billing workspace and has no wri
   assert.match(workspace, /NEXT_PUBLIC_ENABLE_SIL_RECONCILIATION_PILOT === "true" && selectedAgreement/);
   assert.match(workspace, /key=\{selectedAgreement.id\}/);
   assert.match(panel, /Not confirmed/);
+  assert.match(panel, /w-full min-w-0 max-w-full/);
   assert.match(panel, /nothing is saved, invoiced or claimed/);
   assert.doesNotMatch(panel, /fetch\(|sessionStorage|localStorage|saveNative|createInvoice|supabaseRequest/);
 });

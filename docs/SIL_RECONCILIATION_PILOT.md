@@ -45,3 +45,21 @@ validation. See [NDIA regular SIL claiming guidance](https://www.ndis.gov.au/pro
 
 Run `node --test tests/sil-reconciliation.test.mjs` on Node 22+ with project
 dependencies installed, `npm run typecheck`, `npm run lint`, and `npm run build`.
+
+## Isolated browser acceptance (synthetic only)
+
+The published component and helper were rendered with React 18 and the project's
+Tailwind styles in an isolated browser harness using two fictional participants.
+The harness used the same agreement-keyed mount as the billing workspace but no
+authentication, tenant backend, network, or production database. This is
+component-level acceptance, not end-to-end verification of a deployed tenant.
+
+Verified on 24 December 2026: unknown method withheld forecast; weekly bundle
+$1,000 once, 2h gap and $80 labour variance; hourly $980 planned and $840
+provisional after explicitly entered eligible units; unknown vs zero separated;
+agreement boundary withheld forecast; different agreement reset temporary inputs
+and invoice totals; unallocated/draft/review/void/paid states separated. The
+375px viewport initially overflowed on the agreement item select. Constraining
+the control width and showing the selected item detail in wrapped text fixed it;
+375px viewport had 375px document width. No browser JS errors, external requests
+or persisted drafts observed.
