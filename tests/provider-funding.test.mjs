@@ -38,6 +38,10 @@ test("funding forecasts replace part of delivered exposure with an invoice and r
   assert.equal(periods[1].total.committed,40000);
   assert.equal(periods[1].allocation,30000,"No assumed rollover");
   assert.equal(periods[0].weekly.reduce((n,w)=>n+w.invoiced,0),10000);
+  const ambiguous=projectFunding({...inputs,invoices:[part,{...part,id:"no-link",shift_id:null}]},"2031-01-08");
+  assert.equal(ambiguous.unresolvedCents,10000);
+  assert.equal(ambiguous.unresolvedInvoices,1);
+  assert.equal(ambiguous.periods[0].projected,40000);
   const credit={...part,id:"credit",amount_cents:-2000};
   const after=projectFunding({...inputs,invoices:[part,credit]},"2031-01-08").periods[0];
   assert.equal(after.total.invoiced,8000);
