@@ -36,6 +36,12 @@ jobs:
       - name: Security contract tests
         run: npm test
 
+      - name: Smart Fill PostgreSQL simulator
+        if: github.ref == 'refs/heads/staging/roster'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/smart-fill" --no-save --package-lock=false --ignore-scripts @electric-sql/pglite@0.6.3
+          SMART_FILL_TEST_PGLITE="$RUNNER_TEMP/smart-fill/node_modules/@electric-sql/pglite" node --test tests/smart-fill-postgres.test.mjs
+
       - name: Reject destructive SQL
         run: npm run check:sql-safety
 
