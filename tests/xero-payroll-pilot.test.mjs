@@ -85,7 +85,7 @@ function fakePayroll(options = {}) {
       payroll: async (path) => path === "PayItems" ? { PayItems: { EarningsRates: [
         { EarningsRateID: rate, Name: "Ordinary Hours", CurrentRecord: true, EarningsType: "ORDINARYTIMEEARNINGS", RateType: "RATEPERUNIT", TypeOfUnits: "Hours" },
         { EarningsRateID: overtime, Name: "Overtime Hours", CurrentRecord: true, EarningsType: "OVERTIMEEARNINGS",
-          RateType: "MULTIPLEOFORDINARYEARNINGSRATE", MultipleOfOrdinaryEarningsRate: multiplier }
+          RateType: "MULTIPLE", Multiplier: multiplier, IsExemptFromSuper: true }
       ] } } : { Employees: [{ EmployeeID: employee, Status: "ACTIVE", PayrollCalendarID: options.noCalendar ? null : calendar }] },
       xero: async (path, _token, _tenant, init) => {
         calls.push(["xero", path, init]);
@@ -193,6 +193,20 @@ test("rejects unauthorised roles, other workspaces, other hostnames and non-demo
     assert.equal((await pilot.post({ action: "send" }, origin)).status, status);
     assert.deepEqual(pilot.calls, []);
   }
+});
+
+test("active v1 and v2 hourly multipliers are recognised without accepting fixed amounts or inactive rates", () => {
+  const base = { EarningsType: "OVERTIMEEARNINGS", CurrentRecord: true, Name: "Demo overtime" };
+  const items = reviewedPay.hourlyPayItems([
+    { ...base, EarningsRateID: id(12), RateType: "MULTIPLE", Multiplier: 1.5 },
+    { ...base, EarningsRateID: id(13), RateType: "MULTIPLEOFORDINARYEARNINGSRATE", MultipleOfOrdinaryEarningsRate: 2 },
+    { ...base, EarningsRateID: id(14), RateType: "MULTIPLE", Multiplier: 0 },
+    { ...base, EarningsRateID: id(15), RateType: "MULTIPLE", Multiplier: 1.5, CurrentRecord: false },
+    { ...base, EarningsRateID: id(16), RateType: "FIXEDAMOUNT", Multiplier: 1.5 },
+    { ...base, EarningsRateID: id(17), RateType: "MULTIPLE", Multiplier: 1.5, EarningsType: "ALLOWANCE" }
+  ]);
+  assert.deepEqual(items.map((item) => item.id), [id(12), id(13)]);
+  assert.ok(items.every((item) => item.category === "overtime"));
 });
 
 test("preview is read-only; one draft sends separate same-date earnings lines and verifies Xero readback", async () => {

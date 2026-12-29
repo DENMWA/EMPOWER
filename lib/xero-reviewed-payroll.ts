@@ -5,21 +5,25 @@ export type PayBucket = typeof payBuckets[number];
 export type PayItem = { id: string; name: string; category: "ordinary" | "overtime"; signature: string };
 export type XeroEarningsRate = {
   EarningsRateID?: string; Name?: string; CurrentRecord?: boolean; RateType?: string; TypeOfUnits?: string;
-  EarningsType?: string; RatePerUnit?: number; MultipleOfOrdinaryEarningsRate?: number;
+  EarningsType?: string; RatePerUnit?: number; MultipleOfOrdinaryEarningsRate?: number; Multiplier?: number;
   IsSubjectToSuper?: boolean; IsSubjectToTax?: boolean; AccrueLeave?: boolean; IsReportableAsW1?: boolean;
+  IsExemptFromSuper?: boolean; IsExemptFromTax?: boolean; IsQualifyingEarnings?: boolean;
 };
 
 export function hourlyPayItems(rates: XeroEarningsRate[]): PayItem[] {
   return rates.flatMap((r) => {
     const category = r.EarningsType === "ORDINARYTIMEEARNINGS" ? "ordinary"
       : r.EarningsType === "OVERTIMEEARNINGS" ? "overtime" : null;
+    // The v1 PayItems endpoint uses MULTIPLE/Multiplier for hourly multipliers.
+    const multiplier = r.RateType === "MULTIPLE" ? r.Multiplier
+      : r.RateType === "MULTIPLEOFORDINARYEARNINGSRATE" ? r.MultipleOfOrdinaryEarningsRate : undefined;
     const hourly = (r.RateType === "RATEPERUNIT" && /^hours?$/i.test(r.TypeOfUnits || "")) ||
-      (r.RateType === "MULTIPLEOFORDINARYEARNINGSRATE" && Number(r.MultipleOfOrdinaryEarningsRate) > 0);
+      (typeof multiplier === "number" && Number.isFinite(multiplier) && multiplier > 0);
     if (r.CurrentRecord !== true || !hourly || !category || !isId(r.EarningsRateID) || !r.Name?.trim()) return [];
     return [{
       id: r.EarningsRateID, name: r.Name, category,
-      signature: JSON.stringify([r.RateType, r.TypeOfUnits, r.RatePerUnit, r.MultipleOfOrdinaryEarningsRate,
-        r.IsSubjectToSuper, r.IsSubjectToTax, r.AccrueLeave, r.IsReportableAsW1])
+      signature: JSON.stringify([r.RateType, r.TypeOfUnits, r.RatePerUnit, multiplier, r.IsSubjectToSuper,
+        r.IsSubjectToTax, r.IsExemptFromSuper, r.IsExemptFromTax, r.IsQualifyingEarnings, r.AccrueLeave, r.IsReportableAsW1])
     }];
   });
 }
