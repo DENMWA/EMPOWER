@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { verifyServerAccess } from "@/lib/security/server-access";
+import { buildPayrollTimeline, type TimelineClock } from "@/lib/roster-payroll-timeline";
 import { hourlyPayItems, reviewEarnings, type XeroEarningsRate } from "@/lib/xero-reviewed-payroll";
 import {
   accessToken, connection, cookieOptions, db, exchange, flowCookie, getAuthorisedPilotConnection, isId, open,
@@ -144,7 +145,14 @@ export async function POST(request: Request) {
     if (body?.action === "shifts" || body?.action === "preview" || body?.action === "send") {
       const draft = await buildDraft(org, body);
       const rows = draft.rows.map(({ id, date, hours, started, ended }) => ({ id, date, hours, minutes: Math.round((ended - started) / 60000), started, ended }));
-      if (body.action === "shifts") return ok({ rows, held: draft.held });
+      if (body.action === "shifts") {
+        const heldIds = new Set(draft.held.map((shift) => shift.id));
+        const clocks: TimelineClock[] = [
+          ...draft.rows.map(({ id, started, ended }) => ({ id, start: started, end: ended, held: heldIds.has(id) })),
+          ...draft.heldClocks
+        ];
+        return ok({ rows, held: draft.held, timeline: buildPayrollTimeline(draft.choice, clocks) });
+      }
       if (draft.held.length) throw new XeroError("This pay period has unresolved shift exceptions. Use Export for payroll and give it to the accountant.", 409);
       if (body.reviewed !== true) throw new XeroError("Confirm the pay items, breaks and SCHADS review before previewing.");
       const { employees, rates } = await options(org, token, current.tenant_id);
@@ -221,6 +229,7 @@ async function buildDraft(org: string, body: Partial<Choice>) {
   const ids = Array.from(new Set(matches.map((item) => item.shift_id))).sort();
   const rows: Array<{ id: string; date: string; hours: number; started: number; ended: number; approvedAt: string | null }> = [];
   const held: Array<{ id: string; date: string; reason: string }> = [];
+  const heldClocks: TimelineClock[] = [];
   for (let offset = 0; offset < ids.length; offset += 50) {
     const inSet = `in.(${ids.slice(offset, offset + 50).join(",")})`;
     const [shifts, assignments] = await Promise.all([
@@ -253,7 +262,14 @@ async function buildDraft(org: string, body: Partial<Choice>) {
         : lastDate !== date ? "Overnight or cross-period shift"
         : /\bsleep[ -]?over\b/i.test(shift.support_type || "") || Number(shift.travel_kilometres) > 0 ? "Sleepover or travel needs accountant review"
         : "";
-      if (reason) { held.push({ id: shift.id, date, reason }); continue; }
+      if (reason) {
+        held.push({ id: shift.id, date, reason });
+        if (workers.length === 1 && sole?.staff_user_id === worker && shift.shift_signed_off_by === worker &&
+            shift.timezone === "Australia/Sydney" && Number.isFinite(started) && Number.isFinite(ended) && ended > started) {
+          heldClocks.push({ id: shift.id, start: started, end: ended, held: true });
+        }
+        continue;
+      }
       rows.push({ id: shift.id, date, hours: (ended - started) / 3600000, started, ended, approvedAt: shift.shift_approved_at });
     }
   }
@@ -266,7 +282,7 @@ async function buildDraft(org: string, body: Partial<Choice>) {
     if (reason) held.push({ id: row.id, date: row.date, reason });
   }
   held.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
-  return { choice: { start, end, worker, employee }, rows, held };
+  return { choice: { start, end, worker, employee }, rows, held, heldClocks };
 }
 
 async function sendDraft(org: string, user: string, tenant: string, token: string, calendar: string, draft: Awaited<ReturnType<typeof buildDraft>>, earnings: Earnings) {

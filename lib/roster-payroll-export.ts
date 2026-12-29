@@ -48,6 +48,14 @@ const nswHolidays = new Set([
   "2027-04-25", "2027-04-26", "2027-06-14", "2027-10-04", "2027-12-25", "2027-12-26", "2027-12-27", "2027-12-28"
 ]);
 
+export function payrollCalendarDay(date: string) {
+  const weekday = new Date(payrollDay(date)).getUTCDay();
+  return {
+    weekend: weekday === 6 ? "Saturday" as const : weekday === 0 ? "Sunday" as const : null,
+    publicHoliday: /^202[67]-/.test(date) ? nswHolidays.has(date) : null
+  };
+}
+
 export type PayrollShift = {
   id: string;
   source_roster_shift_id: string | null;
@@ -132,9 +140,10 @@ export function buildPayrollCsv(period: { start: string; end: string }, assignme
     if (timezoneKnown) {
       const days = [];
       for (let day = payrollDay(date); day <= payrollDay(lastDate) && days.length <= 31; day += dayMs) days.push(utcDay(day));
-      if (days.some((value) => [0, 6].includes(new Date(payrollDay(value)).getUTCDay()))) flags.add("Weekend: review penalty rates");
-      if (days.some((value) => nswHolidays.has(value))) flags.add("NSW public holiday calendar match: confirm work location and penalties");
-      if (days.some((value) => !/^202[67]-/.test(value))) flags.add("Public holiday calendar unavailable for this date");
+      const calendar = days.map(payrollCalendarDay);
+      if (calendar.some((value) => value.weekend)) flags.add("Weekend: review penalty rates");
+      if (calendar.some((value) => value.publicHoliday === true)) flags.add("NSW public holiday calendar match: confirm work location and penalties");
+      if (calendar.some((value) => value.publicHoliday === null)) flags.add("Public holiday calendar unavailable for this date");
     }
     const list = workers.get(workerId) || [];
     list.push({

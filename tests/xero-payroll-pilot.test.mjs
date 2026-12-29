@@ -35,6 +35,9 @@ function load(path, modules = {}, fetch = () => assert.fail("Unexpected network 
 
 const actualServer = load("lib/xero-payroll-server.ts");
 const reviewedPay = load("lib/xero-reviewed-payroll.ts", { "@/lib/xero-payroll-server": actualServer });
+const timeline = load("lib/roster-payroll-timeline.ts", {
+  "@/lib/roster-payroll-export": load("lib/roster-payroll-export.ts")
+});
 const nextServer = { NextResponse: { json: Response.json.bind(Response), redirect: (url, opts) => new Response(null, {
   status: 307, headers: { ...opts.headers, Location: String(url) }
 }) } };
@@ -69,6 +72,7 @@ function fakePayroll(options = {}) {
     "next/headers": {},
     "next/server": nextServer,
     "@/lib/xero-reviewed-payroll": reviewedPay,
+    "@/lib/roster-payroll-timeline": timeline,
     "@/lib/security/server-access": { verifyServerAccess: async () => ({
       allowed: true, organisationId: options.org ?? org, role: options.role ?? "owner", userId: user
     }) },
@@ -196,6 +200,7 @@ test("preview is read-only; one draft sends separate same-date earnings lines an
   const shifts = await (await pilot.post({ action: "shifts" })).json();
   assert.equal(shifts.rows[0].minutes, 390);
   assert.deepEqual(shifts.held, []);
+  assert.deepEqual(shifts.timeline[0].segments.map(({ from, to }) => [from, to]), [[540, 930]]);
   const preview = await (await pilot.post({ action: "preview" })).json();
   assert.equal(preview.paidMinutes, 360);
   assert.equal(preview.unpaidMinutes, 30);
@@ -219,6 +224,37 @@ test("preview is read-only; one draft sends separate same-date earnings lines an
     timesheetLines: [{ date: "2026-01-05", earningsRateID: rate, numberOfUnits: 5 },
       { date: "2026-01-05", earningsRateID: overtime, numberOfUnits: 1 }]
   });
+});
+
+test("timeline shows a verified overnight shift across midnight but cannot send it to Xero", async () => {
+  const pilot = fakePayroll({ shiftFields: {
+    actual_start_time: "2026-12-26T11:00:00Z", actual_end_time: "2026-12-26T19:00:00Z"
+  } });
+  const period = { start: "2026-12-22", end: "2026-12-28" };
+  const shifts = await (await pilot.post({ action: "shifts", ...period })).json();
+  const saturday = shifts.timeline.find(({ weekend }) => weekend === "Saturday");
+  const sunday = shifts.timeline.find(({ weekend }) => weekend === "Sunday");
+  assert.equal(saturday.publicHoliday, true);
+  assert.equal(sunday.publicHoliday, false);
+  assert.equal(shifts.timeline.at(-1).publicHoliday, true);
+  assert.deepEqual(saturday.segments.map(({ from, to, held }) => [from, to, held]), [[1320, 1440, true]]);
+  assert.deepEqual(sunday.segments.map(({ from, to, held }) => [from, to, held]), [[0, 360, true]]);
+  assert.match(shifts.held[0].reason, /Overnight/);
+  assert.equal((await pilot.post({ action: "send", ...period, confirmed: true })).status, 409);
+  assert.ok(pilot.calls.every(([kind, path]) => kind !== "xero" && path !== "rpc/reserve_reviewed_xero_payroll_export"));
+});
+
+test("Sydney daylight saving keeps elapsed minutes distinct from the displayed 24-hour clock", () => {
+  for (const [date, start, end, ranges, duration] of [
+    ["2026-10-04", "2026-10-03T15:30Z", "2026-10-03T16:30Z", [[90, 120], [180, 210]], 60],
+    ["2026-04-05", "2026-04-04T15:30Z", "2026-04-04T17:30Z", [[120, 210], [150, 180]], 120]
+  ]) {
+    const [day] = timeline.buildPayrollTimeline({ start: date, end: date },
+      [{ id: "clock", start: Date.parse(start), end: Date.parse(end), held: false }]);
+    assert.ok(day.clockChange);
+    assert.deepEqual(day.segments.map(({ from, to }) => [from, to]), ranges);
+    assert.equal(day.segments.reduce((sum, segment) => sum + segment.actualMinutes, 0), duration);
+  }
 });
 
 test("multi-worker shifts and employees without a payroll calendar never send", async () => {

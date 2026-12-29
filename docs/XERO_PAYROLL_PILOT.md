@@ -26,6 +26,8 @@ The pilot sends drafts to Xero's **Australian Demo Company** from the protected 
 
 This pilot covers same-day, single-worker shifts with manually reviewed hourly earnings. If a period contains unresolved work such as overnight shifts, multiple workers, overlaps, broken work periods or missing clock evidence, send no draft. Use the payroll CSV for accountant review. Use synthetic fixtures only. If a send or its earnings lines cannot be confirmed, reconcile it against the Demo Company before any retry. Never assume an error means Xero didn't receive the draft.
 
+The 24-hour timeline shows clock context only, including verified portions of held overnight shifts on both local dates. Night, morning and afternoon are display bands, not SCHADS classifications. The calendar marks NSW statewide holidays for 2026-2027 and shows uncovered dates separately. It does not identify local or interstate holidays or calculate earnings. Changing the displayed calendar does not create or approve any Xero pay lines.
+
 Run the simulated API regression tests with `node --test tests/xero-payroll-pilot.test.mjs`.
 
 ## Export for outsourced payroll

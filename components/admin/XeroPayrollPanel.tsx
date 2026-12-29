@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Link2, Send, Unlink } from "lucide-react";
 import { Card } from "@/components/ui";
+import { PayrollTimeline } from "@/components/admin/PayrollTimeline";
+import type { PayrollTimelineDay } from "@/lib/roster-payroll-timeline";
 import { getStoredAccessToken } from "@/lib/supabase-rest";
 import type { PayBucket } from "@/lib/xero-reviewed-payroll";
 
@@ -14,7 +16,7 @@ type Options = {
   exports: Array<{ id: string; employee_id: string; draft_id: string | null; period_start: string; period_end: string }>;
 };
 type Shifts = { rows: Array<{ id: string; date: string; minutes: number; started: number; ended: number }>;
-  held: Array<{ id: string; date: string; reason: string }> };
+  held: Array<{ id: string; date: string; reason: string }>; timeline: PayrollTimelineDay[] };
 type Preview = { fingerprint: string; lines: Array<{ date: string; earningsRateID: string; payItem: string; minutes: number }>;
   paidMinutes: number; unpaidMinutes: number };
 const empty = { worker: "", employee: "", start: "", end: "" };
@@ -208,6 +210,7 @@ export function XeroPayrollPanel({ screen = "connection" }: { screen?: "connecti
       ) : null}
       {showTimesheets && options && shifts ? (
         <div className="mt-4 space-y-4 border-t border-slate-200 pt-4">
+          {shifts.timeline?.length ? <PayrollTimeline days={shifts.timeline} /> : null}
           {shifts.held.length ? (
             <section className="space-y-2">
               <h3 className="text-sm font-semibold text-amber-900">Held for the accountant</h3>
