@@ -115,6 +115,35 @@ test("Xero must confirm the header-scoped organisation is its Australian demo te
   await assert.rejects(server.requireAustralianDemo("fake", ""), { status: 502 });
 });
 
+test("existing Xero consent reconnects only a single verified Australian demo", async () => {
+  const demo = { id: id(8), tenantId: tenant, tenantName: "Demo Company (AU)", tenantType: "ORGANISATION" };
+  const event = id(9);
+  const calls = [];
+  let eventEntries = [];
+  let entries = [demo];
+  let demoFlag = true;
+  const server = load("lib/xero-payroll-server.ts", {}, (url, init) => {
+    const path = new URL(url).pathname + new URL(url).search;
+    calls.push(path);
+    if (path === "/connections?authEventId=" + event) return Response.json(eventEntries);
+    if (path === "/connections") return Response.json(entries);
+    assert.equal(path, "/api.xro/2.0/Organisation");
+    assert.equal(init.headers.get("xero-tenant-id"), tenant);
+    return Response.json({ Organisations: [{ CountryCode: "AU", IsDemoCompany: demoFlag }] });
+  });
+  assert.deepEqual(await server.getAuthorisedPilotConnection("fake", event), demo);
+  assert.deepEqual(calls, ["/connections?authEventId=" + event, "/connections", "/api.xro/2.0/Organisation"]);
+  calls.length = 0;
+  entries = [demo, { ...demo, tenantId: id(10) }];
+  await assert.rejects(server.getAuthorisedPilotConnection("fake", event), { status: 403 });
+  assert.deepEqual(calls, ["/connections?authEventId=" + event, "/connections"]);
+  calls.length = 0;
+  eventEntries = [demo];
+  demoFlag = false;
+  await assert.rejects(server.getAuthorisedPilotConnection("fake", event), { status: 403 });
+  assert.deepEqual(calls, ["/connections?authEventId=" + event, "/api.xro/2.0/Organisation"]);
+});
+
 test("callback accepts only the staging alias and the current one-time OAuth state", async () => {
   const values = new Map();
   const jar = { get: (name) => ({ value: values.get(name) }), set: (name, value) => values.set(name, value), delete: (name) => values.delete(name) };

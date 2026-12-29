@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { verifyServerAccess } from "@/lib/security/server-access";
 import {
-  accessToken, connection, cookieOptions, db, exchange, flowCookie, isId, open,
+  accessToken, connection, cookieOptions, db, exchange, flowCookie, getAuthorisedPilotConnection, isId, open,
   payroll, pilotOrganisationId, pilotRedirectUri, requireAustralianDemo, returnCookie, seal, xero, XeroError
 } from "@/lib/xero-payroll-server";
 
@@ -72,14 +72,7 @@ async function connect(org: string, user: string, redirectUri: string) {
   const tokens = await exchange({ grant_type: "authorization_code", code: flow.code, redirect_uri: redirectUri });
   const claims = JSON.parse(Buffer.from(tokens.access.split(".")[1] || "", "base64url").toString()) as { authentication_event_id?: unknown };
   if (!isId(claims.authentication_event_id)) throw new XeroError("Xero did not identify the organisation approval.", 502);
-  const response = await xero("/connections?authEventId=" + claims.authentication_event_id, tokens.access);
-  if (!response.ok) throw new XeroError("Xero organisations could not be loaded.", 502);
-  const choices = await response.json() as Array<{ id: string; tenantId: string; tenantName: string; tenantType: string }>;
-  const selected = choices[0];
-  if (choices.length !== 1 || selected.tenantType !== "ORGANISATION" || !isId(selected.id) || !isId(selected.tenantId)) {
-    throw new XeroError("Reconnect and authorise exactly one Xero organisation.");
-  }
-  await requireAustralianDemo(tokens.access, selected.tenantId);
+  const selected = await getAuthorisedPilotConnection(tokens.access, claims.authentication_event_id);
   const prior = await connection(org);
   if (prior && prior.tenant_id !== selected.tenantId) throw new XeroError("Disconnect the current Xero organisation before connecting another.", 409);
   await payroll("Employees?page=1", tokens.access, selected.tenantId);
@@ -302,3 +295,4 @@ async function sendDraft(org: string, user: string, tenant: string, token: strin
     throw new XeroError("The send could not be confirmed. Check Xero before retrying. This export has been marked for reconciliation.", 502);
   }
 }
+

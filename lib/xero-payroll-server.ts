@@ -114,6 +114,26 @@ export function xero(path: string, token: string, tenant?: string, init: Request
   return fetch(`https://api.xero.com${path}`, { ...init, headers, cache: "no-store", signal: AbortSignal.timeout(12000) });
 }
 
+type AuthorisedConnection = { id: string; tenantId: string; tenantName: string; tenantType: string };
+
+export async function getAuthorisedPilotConnection(token: string, authenticationEventId: string) {
+  const list = async (path: string): Promise<unknown> => {
+    const response = await xero(path, token);
+    if (!response.ok) throw new XeroError("Xero organisations could not be loaded.", 502);
+    return response.json();
+  };
+  let entries = await list("/connections?authEventId=" + encodeURIComponent(authenticationEventId));
+  // Continuing with an existing Xero connection may not create a new connection event.
+  if (Array.isArray(entries) && entries.length === 0) entries = await list("/connections");
+  const selected = Array.isArray(entries) && entries.length === 1 ? entries[0] as AuthorisedConnection : null;
+  if (!selected || selected.tenantType !== "ORGANISATION" || !isId(selected.id) || !isId(selected.tenantId) ||
+      typeof selected.tenantName !== "string" || !selected.tenantName.trim()) {
+    throw new XeroError("Reconnect and authorise exactly one Xero organisation.", 403);
+  }
+  await requireAustralianDemo(token, selected.tenantId);
+  return selected;
+}
+
 export async function payroll<T>(path: string, token: string, tenant: string): Promise<T> {
   const response = await xero(`/payroll.xro/1.0/${path}`, token, tenant);
   if (!response.ok) throw new XeroError("Xero Payroll is unavailable. Check the organisation's payroll setup and Payroll Admin access.", 502);
