@@ -27,3 +27,11 @@ The pilot sends drafts to Xero's **Australian Demo Company** from the protected 
 This pilot covers same-day, single-worker shifts with a reviewed hourly earnings rate; overnight shifts, multiple workers, overlaps and incomplete clock evidence are not exported. Use synthetic fixtures only. If a send cannot be confirmed, reconcile it against the Demo Company before any retry. Never assume an error means Xero didn't receive the draft.
 
 Run the simulated API regression tests with `node --test tests/xero-payroll-pilot.test.mjs`.
+
+## Export for outsourced payroll
+
+On roster staging, open **Admin > Settings > Open timesheets > Export for payroll**. The CSV reads BRICS Test roster data only and does not need a Xero connection. It includes gross approved clock hours, local clock times, daily subtotals for same-day shifts, period totals and review flags. Reconcile unapproved, overlapping, incomplete and cross-period records before adding their hours. The summary and detail rows are alternate views, not additive.
+
+The export is not an award interpreter or a pay run. It cannot confirm award coverage, classifications, agreed hours, breaks, leave, allowances, work location or paid hours. Public holiday matches use the [NSW statewide 2026-2027 calendar](https://www.nsw.gov.au/about-nsw/public-holidays); check local or interstate holidays manually. Overnight periods wholly inside the selected period are included in period totals, not in day subtotals. The CSV contains staff information; share it only through an approved payroll channel.
+
+Run the export regression tests with `node --test tests/roster-payroll-export.test.mjs`.

@@ -1,9 +1,11 @@
+import Link from "next/link";
 import { AdminGate } from "@/components/admin/AdminGate";
 import { OrganisationBrandingForm } from "@/components/admin/OrganisationBrandingForm";
 import { PresentationModeCard } from "@/components/admin/PresentationModeCard";
 import { RosteringModeSettings } from "@/components/admin/RosteringModeSettings";
 import { XeroPayrollPanel } from "@/components/admin/XeroPayrollPanel";
 import { pilotRedirectUri } from "@/lib/xero-payroll-server";
+import { rosterPayrollExportEnabled } from "@/lib/roster-payroll-export";
 import { SupabaseSecurityPanel } from "@/components/auth/SupabaseSecurityPanel";
 import { ProgressIntelligenceSettings } from "@/components/settings/progress/ProgressIntelligenceSettings";
 import { DataLifecyclePanel } from "@/components/admin/DataLifecyclePanel";
@@ -26,7 +28,9 @@ export default function AdminSettingsPage() {
         eyebrow="Admin settings"
         title="Organisation settings"
         description="Manage your organisation identity, security and documentation defaults."
-        actions={<StatusBadge label="Protected" tone="green" />}
+        actions={rosterPayrollExportEnabled() ? (
+          <Link href="/admin/scheduling/timesheets" className="rounded-md border border-teal-700 px-3 py-2 text-sm font-semibold text-teal-800">Open timesheets</Link>
+        ) : <StatusBadge label="Protected" tone="green" />}
       />
       <Section className="grid gap-5 md:grid-cols-2">
         <SupabaseSecurityPanel />
