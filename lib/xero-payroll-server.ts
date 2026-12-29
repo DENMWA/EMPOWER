@@ -121,13 +121,18 @@ export async function payroll<T>(path: string, token: string, tenant: string): P
 }
 
 export async function requireAustralianDemo(token: string, tenant: string) {
+  if (!isId(tenant)) throw new XeroError("Xero did not identify the connected organisation.", 502);
+  // Xero scopes this endpoint to the OAuth tenant header, not the accounting OrganisationID.
   const response = await xero("/api.xro/2.0/Organisation", token, tenant);
   if (!response.ok) throw new XeroError("The Xero Demo Company could not be verified.", 502);
-  const result = await response.json() as { Organisations?: Array<{ OrganisationID?: string; IsDemoCompany?: boolean; CountryCode?: string }> };
+  const result = await response.json() as { Organisations?: Array<{ IsDemoCompany?: boolean; CountryCode?: string; Version?: string }> };
   const entries = result.Organisations;
   const org = Array.isArray(entries) && entries.length === 1 ? entries[0] : null;
-  if (!org || org.OrganisationID?.toLowerCase() !== tenant.toLowerCase() ||
-      org.IsDemoCompany !== true || org.CountryCode !== "AU") {
-    throw new XeroError("Only Xero's Australian Demo Company can be used in this pilot.", 403);
+  if (!org || org.IsDemoCompany !== true) {
+    throw new XeroError("Xero did not confirm this organisation is a Demo Company. Select Demo Company (AU).", 403);
+  }
+  if ((org.CountryCode || org.Version) !== "AU") {
+    throw new XeroError("Xero did not confirm this Demo Company is Australian. Select Demo Company (AU).", 403);
   }
 }
+

@@ -94,18 +94,25 @@ test("configuration requires the exact protected roster branch and Sydney projec
   ]) assert.equal(actualServer.pilotRedirectUri({ ...env, ...patch }), null);
 });
 
-test("Xero must confirm the exact organisation is its Australian demo tenant", async () => {
-  let candidate = { OrganisationID: tenant, CountryCode: "AU", IsDemoCompany: true };
+test("Xero must confirm the header-scoped organisation is its Australian demo tenant", async () => {
+  const valid = { OrganisationID: id(9), CountryCode: "AU", IsDemoCompany: true, Version: "AU" };
+  let entries = [valid];
   const server = load("lib/xero-payroll-server.ts", {}, (url, init) => {
     assert.equal(url, "https://api.xero.com/api.xro/2.0/Organisation");
     assert.equal(init.headers.get("xero-tenant-id"), tenant);
-    return Response.json({ Organisations: [candidate] });
+    return Response.json({ Organisations: entries });
   });
   await server.requireAustralianDemo("fake", tenant);
-  for (const patch of [{ IsDemoCompany: false }, { CountryCode: "NZ" }, { OrganisationID: id(9) }, { IsDemoCompany: "true" }]) {
-    candidate = { OrganisationID: tenant, CountryCode: "AU", IsDemoCompany: true, ...patch };
+  entries = [{ IsDemoCompany: true, Version: "AU" }];
+  await server.requireAustralianDemo("fake", tenant);
+  for (const patch of [{ IsDemoCompany: false }, { CountryCode: "NZ" }, { IsDemoCompany: "true" },
+    { CountryCode: undefined, Version: undefined }]) {
+    entries = [{ ...valid, ...patch }];
     await assert.rejects(server.requireAustralianDemo("fake", tenant), { status: 403 });
   }
+  entries = [valid, valid];
+  await assert.rejects(server.requireAustralianDemo("fake", tenant), { status: 403 });
+  await assert.rejects(server.requireAustralianDemo("fake", ""), { status: 502 });
 });
 
 test("callback accepts only the staging alias and the current one-time OAuth state", async () => {
@@ -186,3 +193,4 @@ test("an unconfirmed send is left for reconciliation rather than automatically r
   assert.equal(pilot.calls.filter(([kind]) => kind === "xero").length, 1);
   assert.ok(pilot.calls.every(([, , , init]) => init?.method !== "DELETE"));
 });
+
