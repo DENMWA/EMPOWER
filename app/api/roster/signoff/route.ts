@@ -62,13 +62,19 @@ export async function POST(request: Request) {
         updated_at: now
       };
 
-  const response = await fetch(`${url}/rest/v1/support_shifts?organisation_id=eq.${context.organisationId}&id=eq.${encodeURIComponent(body.shiftId)}`, {
+  // Guard the transition in the same write so a repeated tap cannot replace clock evidence.
+  const previous = body.action === "start"
+    ? "&or=(shift_signoff_status.is.null,shift_signoff_status.eq.not_started)&actual_start_time=is.null"
+    : `&shift_signoff_status=eq.started&shift_signed_off_by=eq.${context.userId}&actual_start_time=not.is.null&actual_end_time=is.null`;
+  const response = await fetch(`${url}/rest/v1/support_shifts?organisation_id=eq.${context.organisationId}&id=eq.${encodeURIComponent(body.shiftId)}&status=not.in.(cancelled,no_show)${previous}`, {
     method: "PATCH",
     headers: { ...headers, Prefer: "return=representation" },
     body: JSON.stringify(update),
     cache: "no-store"
   });
   if (!response.ok) return databaseError(response, "Shift sign-off could not be saved.");
+  const [saved] = await response.json() as Array<ShiftRow & { actual_start_time: string | null; actual_end_time: string | null; shift_signoff_note: string | null; shift_signoff_status: string | null }>;
+  if (!saved) return NextResponse.json({ error: "This shift has already been signed on or off, or was started by another worker." }, { status: 409 });
 
   await fetch(`${url}/rest/v1/shift_staff?organisation_id=eq.${context.organisationId}&shift_id=eq.${encodeURIComponent(body.shiftId)}&or=(${identity.filters.join(",")})`, {
     method: "PATCH",
@@ -77,7 +83,6 @@ export async function POST(request: Request) {
     cache: "no-store"
   });
 
-  const [saved] = await response.json() as Array<ShiftRow & { actual_start_time: string | null; actual_end_time: string | null; shift_signoff_note: string | null; shift_signoff_status: string | null }>;
   return NextResponse.json({
     ok: true,
     shift: {

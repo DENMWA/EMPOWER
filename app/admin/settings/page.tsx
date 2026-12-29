@@ -2,6 +2,8 @@ import { AdminGate } from "@/components/admin/AdminGate";
 import { OrganisationBrandingForm } from "@/components/admin/OrganisationBrandingForm";
 import { PresentationModeCard } from "@/components/admin/PresentationModeCard";
 import { RosteringModeSettings } from "@/components/admin/RosteringModeSettings";
+import { XeroPayrollPanel } from "@/components/admin/XeroPayrollPanel";
+import { pilotRedirectUri } from "@/lib/xero-payroll-server";
 import { SupabaseSecurityPanel } from "@/components/auth/SupabaseSecurityPanel";
 import { ProgressIntelligenceSettings } from "@/components/settings/progress/ProgressIntelligenceSettings";
 import { DataLifecyclePanel } from "@/components/admin/DataLifecyclePanel";
@@ -31,6 +33,7 @@ export default function AdminSettingsPage() {
         <OrganisationBrandingForm />
         <PresentationModeCard />
         <RosteringModeSettings />
+        {pilotRedirectUri() ? <XeroPayrollPanel /> : null}
         <ProgressIntelligenceSettings />
         <DataLifecyclePanel />
         {settings.map((item) => (

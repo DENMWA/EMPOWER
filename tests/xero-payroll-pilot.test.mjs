@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { createRequire } from "node:module";
+import ts from "typescript";
+
+const require = createRequire(import.meta.url);
+const alias = "empower-git-staging-roster-example.vercel.app";
+const root = `https://${alias}`;
+const env = {
+  XERO_PAYROLL_PILOT: "true", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "staging/roster",
+  VERCEL_BRANCH_URL: alias, XERO_REDIRECT_URI: root + "/api/xero/callback",
+  NEXT_PUBLIC_SUPABASE_URL: "https://zszaxthnldhxcrutredp.supabase.co",
+  SUPABASE_SERVICE_ROLE_KEY: "synthetic", XERO_CLIENT_ID: "synthetic", XERO_CLIENT_SECRET: "synthetic"
+};
+const id = (n) => `0059ee4c-6f94-4c30-ae81-${String(n).padStart(12, "0")}`;
+const [user, employee, rate, calendar, shift, tenant, draftId] = [1, 2, 3, 4, 5, 6, 7].map(id);
+const period = { start: "2026-01-05", end: "2026-01-11", worker: user, employee, rate };
+const paths = new Map();
+
+function load(path, modules = {}, fetch = () => assert.fail("Unexpected network request")) {
+  if (!paths.has(path)) {
+    paths.set(path, ts.transpileModule(readFileSync(new URL("../" + path, import.meta.url), "utf8"), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+    }).outputText);
+  }
+  const exports = {};
+  new Function("exports", "require", "fetch", paths.get(path))(exports, (name) => modules[name] || require(name), fetch);
+  return exports;
+}
+
+const actualServer = load("lib/xero-payroll-server.ts");
+const nextServer = { NextResponse: { json: Response.json.bind(Response), redirect: (url, opts) => new Response(null, {
+  status: 307, headers: { ...opts.headers, Location: String(url) }
+}) } };
+
+function fakePayroll(options = {}) {
+  let reserved = false;
+  const calls = [];
+  const org = actualServer.pilotOrganisationId;
+  const db = async (path, query, init) => {
+    calls.push(["db", path, query, init]);
+    if (path === "staff_invites" || path === "users") return [];
+    if (path === "shift_staff") return options.multiple && !query.or
+      ? [{ shift_id: shift, staff_user_id: user }, { shift_id: shift, staff_user_id: id(8) }]
+      : [{ shift_id: shift, staff_user_id: user, staff_invite_id: null }];
+    if (path === "support_shifts") return [{
+      id: shift, actual_start_time: "2026-01-04T22:00:00Z", actual_end_time: "2026-01-05T04:30:00Z",
+      shift_approved_at: "2026-01-05T07:00:00Z", shift_signed_off_by: user, status: "completed"
+    }];
+    if (path === "rpc/reserve_xero_payroll_export") {
+      if (reserved) return false;
+      reserved = true;
+      return true;
+    }
+    if (path === "xero_payroll_exports") return init?.method === "PATCH" ? [{ id: draftId }] : [];
+    assert.fail("Unexpected storage request: " + path);
+  };
+  const route = load("app/api/xero/payroll/route.ts", {
+    "next/headers": {},
+    "next/server": nextServer,
+    "@/lib/security/server-access": { verifyServerAccess: async () => ({
+      allowed: true, organisationId: options.org ?? org, role: options.role ?? "owner", userId: user
+    }) },
+    "@/lib/xero-payroll-server": {
+      ...actualServer, pilotRedirectUri: () => actualServer.pilotRedirectUri(options.env ?? env), db,
+      connection: async () => ({ tenant_id: tenant }), accessToken: async () => "fake",
+      requireAustralianDemo: async () => {
+        if (options.nonDemo) throw new actualServer.XeroError("Demo Company only", 403);
+      },
+      payroll: async (path) => path === "PayItems" ? { PayItems: { EarningsRates: [
+        { EarningsRateID: rate, RateType: "RATEPERUNIT", TypeOfUnits: "Hours" }
+      ] } } : { Employees: [{ EmployeeID: employee, Status: "ACTIVE", PayrollCalendarID: options.noCalendar ? null : calendar }] },
+      xero: async (path, _token, _tenant, init) => {
+        calls.push(["xero", path, init]);
+        if (options.ambiguous) return new Response(null, { status: 503 });
+        return Response.json({ timesheet: { timesheetID: draftId, status: "Draft", employeeID: employee, payrollCalendarID: calendar } });
+      }
+    }
+  });
+  const post = (data, origin = root) => route.POST(new Request(origin + "/api/xero/payroll", {
+    method: "POST", body: JSON.stringify({ ...period, ...data })
+  }));
+  return { post, calls, org };
+}
+
+test("configuration requires the exact protected roster branch and Sydney project; disabled is the default", () => {
+  assert.equal(actualServer.pilotRedirectUri(env), env.XERO_REDIRECT_URI);
+  for (const patch of [
+    { XERO_PAYROLL_PILOT: "" }, { VERCEL_ENV: "production" },
+    { VERCEL_GIT_COMMIT_REF: "staging/finance" }, { NEXT_PUBLIC_SUPABASE_URL: "https://another-project.supabase.co" },
+    { XERO_REDIRECT_URI: "https://www.empowernotes.org/api/xero/callback" },
+    { XERO_REDIRECT_URI: env.XERO_REDIRECT_URI + "?test=true" }, { VERCEL_BRANCH_URL: "" }
+  ]) assert.equal(actualServer.pilotRedirectUri({ ...env, ...patch }), null);
+});
+
+test("Xero must confirm the exact organisation is its Australian demo tenant", async () => {
+  let candidate = { OrganisationID: tenant, CountryCode: "AU", IsDemoCompany: true };
+  const server = load("lib/xero-payroll-server.ts", {}, (url, init) => {
+    assert.equal(url, "https://api.xero.com/api.xro/2.0/Organisation");
+    assert.equal(init.headers.get("xero-tenant-id"), tenant);
+    return Response.json({ Organisations: [candidate] });
+  });
+  await server.requireAustralianDemo("fake", tenant);
+  for (const patch of [{ IsDemoCompany: false }, { CountryCode: "NZ" }, { OrganisationID: id(9) }, { IsDemoCompany: "true" }]) {
+    candidate = { OrganisationID: tenant, CountryCode: "AU", IsDemoCompany: true, ...patch };
+    await assert.rejects(server.requireAustralianDemo("fake", tenant), { status: 403 });
+  }
+});
+
+test("callback accepts only the staging alias and the current one-time OAuth state", async () => {
+  const values = new Map();
+  const jar = { get: (name) => ({ value: values.get(name) }), set: (name, value) => values.set(name, value), delete: (name) => values.delete(name) };
+  const route = load("app/api/xero/callback/route.ts", {
+    "next/headers": { cookies: () => jar }, "next/server": nextServer,
+    "@/lib/xero-payroll-server": {
+      ...actualServer, pilotRedirectUri: () => env.XERO_REDIRECT_URI, open: JSON.parse, seal: JSON.stringify
+    }
+  });
+  const invite = { state: "state", user, org: actualServer.pilotOrganisationId, expires: Date.now() + 10000 };
+  values.set(actualServer.flowCookie, JSON.stringify(invite));
+  assert.equal((await route.GET(new Request("https://www.empowernotes.org/api/xero/callback?code=demo&state=state"))).status, 404);
+  const invalid = await route.GET(new Request(env.XERO_REDIRECT_URI + "?code=demo&state=wrong"));
+  assert.equal(new URL(invalid.headers.get("Location")).searchParams.get("xero"), "cancelled");
+  assert.equal(values.has(actualServer.returnCookie), false);
+  values.set(actualServer.flowCookie, JSON.stringify(invite));
+  const valid = await route.GET(new Request(env.XERO_REDIRECT_URI + "?code=demo&state=state"));
+  assert.equal(valid.headers.get("Location"), root + "/admin/settings?xero=returned");
+  assert.equal(values.has(actualServer.flowCookie), false);
+  assert.equal(JSON.parse(values.get(actualServer.returnCookie)).code, "demo");
+});
+
+test("rejects unauthorised roles, other workspaces, other hostnames and non-demo tenants before storage or sending", async () => {
+  for (const [config, origin, status] of [
+    [{ role: "support_worker" }, root, 403], [{ org: id(9) }, root, 403], [{ nonDemo: true }, root, 403],
+    [{}, "https://www.empowernotes.org", 409], [{ env: {} }, root, 404]
+  ]) {
+    const pilot = fakePayroll(config);
+    assert.equal((await pilot.post({ action: "send" }, origin)).status, status);
+    assert.deepEqual(pilot.calls, []);
+  }
+});
+
+test("preview is read-only; explicit confirmation sends one v2 draft containing only hours and payroll identifiers", async () => {
+  const pilot = fakePayroll();
+  const preview = await (await pilot.post({ action: "preview" })).json();
+  assert.deepEqual(preview.rows, [{ id: shift, date: "2026-01-05", hours: 6.5 }]);
+  assert.equal((await pilot.post({ action: "send", fingerprint: preview.fingerprint })).status, 409);
+  assert.equal((await pilot.post({ action: "send", fingerprint: "stale", confirmed: true })).status, 409);
+  assert.ok(pilot.calls.every(([kind, path]) => kind !== "xero" && path !== "rpc/reserve_xero_payroll_export"));
+  const args = { action: "send", fingerprint: preview.fingerprint, confirmed: true };
+  assert.deepEqual(await (await pilot.post(args)).json(), { draftId });
+  assert.equal((await pilot.post(args)).status, 409);
+  const writes = pilot.calls.filter(([kind]) => kind === "xero");
+  assert.equal(writes.length, 1);
+  const [, path, init] = writes[0];
+  assert.equal(path, "/payroll.xro/2.0/Timesheets");
+  assert.equal(init.method, "POST");
+  const reservation = pilot.calls.find(([, path]) => path === "rpc/reserve_xero_payroll_export");
+  assert.equal(init.headers["Idempotency-Key"], JSON.parse(reservation[3].body).export_id);
+  assert.deepEqual(JSON.parse(init.body), {
+    employeeID: employee, payrollCalendarID: calendar, startDate: period.start, endDate: period.end,
+    timesheetLines: [{ date: "2026-01-05", earningsRateID: rate, numberOfUnits: 6.5 }]
+  });
+});
+
+test("multi-worker shifts and employees without a payroll calendar never send", async () => {
+  for (const config of [{ multiple: true }, { noCalendar: true }]) {
+    const pilot = fakePayroll(config);
+    const preview = await (await pilot.post({ action: "preview" })).json();
+    if (config.multiple) assert.equal(preview.blocked, 1);
+    const result = await pilot.post({ action: "send", fingerprint: preview.fingerprint, confirmed: true });
+    assert.equal(result.status, config.multiple ? 409 : 422);
+    assert.ok(pilot.calls.every(([kind, path]) => kind !== "xero" && path !== "rpc/reserve_xero_payroll_export"));
+  }
+});
+
+test("an unconfirmed send is left for reconciliation rather than automatically repeated", async () => {
+  const pilot = fakePayroll({ ambiguous: true });
+  const { fingerprint } = await (await pilot.post({ action: "preview" })).json();
+  const args = { action: "send", fingerprint, confirmed: true };
+  const response = await pilot.post(args);
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /reconciliation/);
+  assert.equal((await pilot.post(args)).status, 409);
+  assert.equal(pilot.calls.filter(([kind]) => kind === "xero").length, 1);
+  assert.ok(pilot.calls.every(([, , , init]) => init?.method !== "DELETE"));
+});
