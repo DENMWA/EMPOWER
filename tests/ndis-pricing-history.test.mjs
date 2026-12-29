@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+import { DOMParser } from "@xmldom/xmldom";
+import JSZip from "jszip";
+import * as crypto from "node:crypto";
+
+async function load(path, imports = {}, globals = {}) {
+  const source = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports, ...globals, require(name) {
+      assert.ok(name in imports, `Unexpected dependency: ${name}`);
+      return imports[name];
+    }
+  }, { filename: path });
+  return exports;
+}
+
+// Official national price limits; use the split on the delivered date, not the invoice date.
+// https://www.ndis.gov.au/news/ndis-price-increase-1-december-2026-gender-based-undervaluation-priority-awards-review
+const changes = [
+  ["01_019_0120_1_1", "House or Yard Maintenance", 59.01, 63.42],
+  ["01_020_0120_1_1", "House Cleaning and Other Household Activities", 60.10, 64.59],
+  ["01_004_0107_1_1", "Assistance with Personal Domestic Activities", 61.16, 65.73],
+  ["01_016_0104_1_1", "Specialised Home-Based Assistance for a Child", 61.16, 65.73]
+];
+const versions = [
+  { id: "old", effectiveFrom: "2026-09-08", effectiveTo: "2026-11-30", status: "superseded", scope: "platform", versionName: "Before December" },
+  { id: "new", effectiveFrom: "2026-12-01", effectiveTo: "", status: "active", scope: "platform", versionName: "December" },
+  { id: "draft", effectiveFrom: "2026-12-01", effectiveTo: "", status: "draft", scope: "platform" }
+];
+const items = versions.flatMap((version, index) => changes.map(([code, name, old, next]) => ({
+  id: `${version.id}:${code}`, pricingVersionId: version.id, supportItemNumber: code, supportItemName: name, priceLimit: [old, next, 999][index],
+  unitType: "hour", claimType: "", effectiveFrom: version.effectiveFrom, effectiveTo: "", stateOrRegion: "National", remoteType: "non_remote"
+})));
+
+async function billingFixture(initial = {}) {
+  let stored = JSON.stringify({ shifts: [], pricingVersions: versions, supportItems: items, agreements: [], ...initial });
+  return load("lib/native-billing.ts", {
+    "@/lib/tenant-storage": { tenantStorageKey: (key) => key },
+    "@/lib/client-records": { getStoredClients: () => [] }
+  }, { window: { sessionStorage: { getItem: () => stored, setItem: (_key, next) => { stored = next; } }, dispatchEvent() {} }, Event });
+}
+
+test("all four official changes use the service-local date, including the midnight boundary", async () => {
+  const { getBillingServiceDate, getNdisItemsForServiceDate, matchNdisSupportItems } = await billingFixture();
+  for (const [code, name, before, after] of changes) {
+    for (const [startTime, rate] of [["2026-11-30T12:59:00Z", before], ["2026-11-30T13:00:00Z", after]]) {
+      const shift = { startTime, supportType: name, title: name, timezone: "Australia/Sydney" };
+      const price = getNdisItemsForServiceDate(getBillingServiceDate(shift), items, versions).find((row) => row.supportItemNumber === code);
+      assert.equal(price.priceLimit, rate);
+      assert.equal(matchNdisSupportItems(shift, items, versions)[0].item.id, price.id);
+    }
+  }
+  assert.equal(getBillingServiceDate({ startTime: "2026-11-30T13:00:00Z", timezone: "Australia/Perth" }), "2026-11-30");
+  assert.equal(getBillingServiceDate({ startTime: "2026-12-01T00:00:00" }), "2026-12-01");
+});
+
+test("newer rates replace overlapping older agreement catalogue options without hiding unrelated support codes", async () => {
+  const { getNdisItemsForServiceDate } = await billingFixture();
+  const override = { ...versions[0], id: "tenant", effectiveTo: "", status: "active", scope: "organisation" };
+  const older = { ...items[0], id: "tenant-item", pricingVersionId: "tenant" };
+  const sameDate = { ...override, effectiveFrom: "2026-12-01" };
+  const latest = getNdisItemsForServiceDate("2026-12-02", [...items, older], [...versions, override]);
+  assert.equal(latest.length, 4);
+  assert.equal(latest.find((row) => row.supportItemNumber === older.supportItemNumber).priceLimit, 63.42);
+  assert.equal(getNdisItemsForServiceDate("2026-12-02", [...items, older], [...versions, sameDate])[0].id, older.id);
+  assert.equal(getNdisItemsForServiceDate("2026-08-01", items, versions).length, 0);
+});
+
+test("creating a draft persists the historical rate, date, version and amount, and rejects stale or draft item IDs", async () => {
+  const code = changes[0][0];
+  const agreement = { id: "agreement", startDate: "2026-11-30", endDate: "2026-12-31", status: "active", invoiceRecipientName: "TEST ONLY" };
+  const shifts = [
+    { id: "historical", startTime: "2026-11-30T08:00:00Z", endTime: "2026-11-30T10:00:00Z" },
+    { id: "current", startTime: "2026-11-30T13:00:00Z", endTime: "2026-11-30T15:00:00Z" }
+  ].map((shift) => ({ ...shift, participantId: "test-client", participantName: "TEST ONLY", serviceAgreementId: agreement.id, assignedStaffCount: 1, status: "completed" }));
+  const billing = await billingFixture({ shifts, agreements: [agreement] });
+  const selection = (shiftId, version, rateSource = "ndis_catalogue") => ({ shiftId, rateSource, supportItemId: `${version}:${code}`, approved: true, manualRate: 50 });
+  for (const invalid of [selection("historical", "new"), selection("current", "old"), selection("current", "draft"), selection("current", "old", "manual")]) {
+    assert.match(billing.createInvoiceFromServices([invalid], [], undefined, true).error, /service date/);
+  }
+  assert.equal(billing.getNativeBillingRecords().invoices.length, 0);
+  const draft = billing.createInvoiceFromServices([selection("historical", "old"), selection("current", "new")], [], undefined, true);
+  assert.equal(draft.error, "");
+  assert.equal(draft.invoice.totalAmount, 244.86);
+  assert.equal(draft.lines[0].serviceDate, "2026-11-30");
+  assert.equal(draft.lines[0].pricingVersionId, "old");
+  assert.equal(draft.lines[0].rate, 59.01);
+  assert.equal(draft.lines[1].serviceDate, "2026-12-01");
+  assert.equal(draft.lines[1].pricingVersionId, "new");
+  assert.equal(draft.lines[1].rate, 63.42);
+});
+
+test("catalogue reads pass the API row cap and do not return partial data after a failed page", async () => {
+  const { readNdisPricingPages } = await load("lib/ndis-pricing-pages.ts");
+  const rows = Array.from({ length: 1544 }, (_, id) => id);
+  const full = await readNdisPricingPages(async (offset, limit) => ({ data: rows.slice(offset, offset + Math.min(limit, 300)), error: "" }));
+  assert.deepEqual([...full.data], rows);
+  const failed = await readNdisPricingPages(async (offset) => offset ? { data: null, error: "failed page" } : { data: [1, 2], error: "" });
+  assert.equal(failed.data, null);
+  assert.equal(failed.error, "failed page");
+});
+
+test("the December worksheet format imports only real price columns and normalises hourly units", async () => {
+  const parser = await load("lib/ndis-catalogue-parser.ts", { jszip: { default: JSZip }, "@xmldom/xmldom": { DOMParser } }, { Buffer });
+  const { readOfficialNdisPrices } = await load("lib/ndis-pricing-monitor.ts", {
+    "node:crypto": crypto, "@xmldom/xmldom": { DOMParser }, "@/lib/ndis-catalogue-parser": parser,
+    "@/lib/ndis-pricing-pages": {}
+  }, { Buffer });
+  const csv = Buffer.from([
+    "Support Item Number,Support Item Name,Support Category Number,Support Category Name,Unit,Quote,Start date,End Date,National,Remote,Very Remote,Non-Face-to-Face Support Provision,Type",
+    "01_019_0120_1_1,House or Yard Maintenance,1,Daily living,H,No,20261201,99991231,63.42,88.79,95.13,1,Priced Supports",
+    "QUOTE,Quote only,1,Daily living,H,Yes,20261201,99991231,999,,,,Quotable Supports"
+  ].join("\n"));
+  const { items } = await readOfficialNdisPrices(csv, "december.csv", "new", "2026-12-01");
+  assert.deepEqual(Array.from(items, (item) => item.price_limit), [63.42, 88.79, 95.13]);
+  assert.ok(items.every((item) => item.unit_type === "hour" && item.effective_to === null && item.support_category === "Daily living"));
+  assert.equal(items[0].state_or_region, "National");
+  assert.equal(items[0].remote_type, "non_remote");
+});

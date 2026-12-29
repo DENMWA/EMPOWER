@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DOMParser } from "@xmldom/xmldom";
 import { parseNdisCatalogueRows } from "@/lib/ndis-catalogue-parser";
+import { readNdisPricingPages } from "@/lib/ndis-pricing-pages";
 
 const OFFICIAL_PAGE = "https://www.ndis.gov.au/providers/pricing-and-payments/pricing/what-support-catalogue";
 const CURRENT_CATALOGUE_FALLBACK = "https://www.ndis.gov.au/media/8038/download?attachment";
@@ -51,7 +52,11 @@ export async function checkOfficialNdisPricing(config: DbConfig) {
     return saveMonitor(config, { checkedAt, pageChecksum, status: "review_required", alertStatus: "open", detail: `${filename} is not a supported NDIS catalogue format. Review the official source before publishing.`, detectedDownloadUrl: sourceUrl.toString(), detectedFilename: filename, detectedChecksum: checksum, draftVersionId: null });
   }
 
-  const effectiveFrom = inferEffectiveDate(filename, html);
+  // A financial year or page update date is not the effective date of a revision.
+  const effectiveFrom = filename.match(/\b(20\d{2}-\d{2}-\d{2})\b/)?.[1];
+  if (!effectiveFrom || !isEffectiveDate(effectiveFrom)) {
+    return saveMonitor(config, { checkedAt, pageChecksum, status: "review_required", alertStatus: "open", detail: "A catalogue was detected. Confirm the effective date in the official pricing schedule, then upload it for review.", detectedDownloadUrl: sourceUrl.toString(), detectedFilename: filename, detectedChecksum: checksum, draftVersionId: null });
+  }
   const imported = await importCatalogueDraft(config, source, filename, sourceUrl.toString(), effectiveFrom);
   await createDiff(config, imported.versionId);
   return saveMonitor(config, { checkedAt, pageChecksum, status: "draft_ready", alertStatus: "open", detail: `${imported.itemCount} official price rows imported as a draft. Review the comparison before publishing.`, detectedDownloadUrl: sourceUrl.toString(), detectedFilename: filename, detectedChecksum: checksum, draftVersionId: imported.versionId });
@@ -59,7 +64,7 @@ export async function checkOfficialNdisPricing(config: DbConfig) {
 
 export async function importOfficialNdisPricingUpload(config: DbConfig, file: File, effectiveFrom: string) {
   if (!/\.(csv|xlsx)$/i.test(file.name)) throw new Error("Choose the official NDIS Support Catalogue XLSX or CSV file.");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom)) throw new Error("Enter the catalogue effective date.");
+  if (!isEffectiveDate(effectiveFrom)) throw new Error("Enter the catalogue effective date.");
   if (file.size > 20 * 1024 * 1024) throw new Error("The catalogue must be smaller than 20 MB.");
   const source = Buffer.from(await file.arrayBuffer());
   const checksum = sha256(source);
@@ -94,19 +99,15 @@ export async function importOfficialNdisPricingUpload(config: DbConfig, file: Fi
 }
 
 export async function publishPlatformNdisPricing(config: DbConfig, versionId: string, userId: string) {
-  const headers = dbHeaders(config);
-  const itemResponse = await fetch(`${config.url}/rest/v1/ndis_support_items?pricing_version_id=eq.${encodeURIComponent(versionId)}&price_limit=gt.0&select=id&limit=1`, { headers, cache: "no-store" });
-  const items = itemResponse.ok ? await itemResponse.json() as Array<{ id: string }> : [];
-  if (!items.length) throw new Error("This draft has no positive prices and cannot be published.");
-  const draftResponse = await fetch(`${config.url}/rest/v1/ndis_pricing_versions?id=eq.${encodeURIComponent(versionId)}&organisation_id=is.null&status=eq.draft&select=id,effective_from`, { headers, cache: "no-store" });
-  const drafts = draftResponse.ok ? await draftResponse.json() as Array<{ id: string; effective_from: string }> : [];
-  if (!drafts.length) throw new Error("The platform pricing draft was not found.");
-  const previousDay = new Date(`${drafts[0].effective_from}T00:00:00Z`); previousDay.setUTCDate(previousDay.getUTCDate() - 1);
-  await fetch(`${config.url}/rest/v1/ndis_pricing_versions?organisation_id=is.null&status=eq.active`, { method: "PATCH", headers, body: JSON.stringify({ status: "superseded", effective_to: previousDay.toISOString().slice(0, 10) }) });
-  const published = await fetch(`${config.url}/rest/v1/ndis_pricing_versions?id=eq.${encodeURIComponent(versionId)}&organisation_id=is.null&status=eq.draft`, { method: "PATCH", headers: { ...headers, Prefer: "return=representation" }, body: JSON.stringify({ status: "active", reviewed_by: userId, reviewed_at: new Date().toISOString(), activated_by: userId, activated_at: new Date().toISOString() }) });
-  const rows = published.ok ? await published.json() as Array<{ id: string }> : [];
-  if (!rows.length) throw new Error("The pricing draft could not be published.");
-  await fetch(`${config.url}/rest/v1/ndis_pricing_source_monitors?id=eq.official-ndis`, { method: "PATCH", headers, body: JSON.stringify({ status: "current", alert_status: "resolved", detail: "The reviewed official pricing version is live.", published_version_id: versionId, updated_at: new Date().toISOString() }) });
+  const response = await fetch(`${config.url}/rest/v1/rpc/publish_platform_ndis_pricing`, {
+    method: "POST",
+    headers: dbHeaders(config),
+    body: JSON.stringify({ pricing_draft_id: versionId, reviewer_id: userId })
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null) as { code?: string; message?: string } | null;
+    throw new Error(result?.code === "22023" && result.message ? result.message : "The catalogue could not be published. Check the NDIS pricing history migration and try again.");
+  }
   return { ok: true, versionId };
 }
 
@@ -122,8 +123,7 @@ export async function getNdisPricingMonitorState(config: DbConfig) {
   const activeVersion = versions.find((version) => version.status === "active");
   let commonServiceFees: CommonServiceFee[] = [];
   if (activeVersion) {
-    const feesResponse = await fetch(`${config.url}/rest/v1/ndis_support_items?pricing_version_id=eq.${encodeURIComponent(activeVersion.id)}&price_limit=gt.0&select=support_item_number,support_item_name,support_category,unit_type,time_band,state_or_region,remote_type,price_limit&limit=5000`, { headers, cache: "no-store" });
-    if (feesResponse.ok) commonServiceFees = selectCommonServiceFees(await feesResponse.json() as CommonServiceFee[]);
+    commonServiceFees = selectCommonServiceFees(await readSupportItems(config, activeVersion.id));
   }
   return {
     monitor: (await monitorResponse.json() as unknown[])[0] || null,
@@ -183,28 +183,117 @@ function extractOfficialLinks(html: string) {
   return Array.from(new Set(links.map((href) => new URL(href, OFFICIAL_PAGE).toString())));
 }
 function getOfficialFilename(response: Response, sourceUrl: URL) { const disposition = response.headers.get("content-disposition") || ""; const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]; const plain = disposition.match(/filename=["']?([^"';]+)["']?/i)?.[1]; const supplied = encoded ? decodeURIComponent(encoded) : plain; if (supplied && /\.(csv|xlsx)$/i.test(supplied)) return supplied; const pathName = decodeURIComponent(sourceUrl.pathname.split("/").pop() || ""); if (/\.(csv|xlsx)$/i.test(pathName)) return pathName; const now = new Date(); const startYear = now.getUTCMonth() >= 6 ? now.getUTCFullYear() : now.getUTCFullYear() - 1; return `NDIS-Support-Catalogue-${startYear}-${String(startYear + 1).slice(-2)}.xlsx`; }
-function inferEffectiveDate(filename: string, html: string) { const financialYear = filename.match(/(20\d{2})\s*[-–]\s*(?:20)?\d{2}/); if (financialYear) return `${financialYear[1]}-07-01`; const match = `${filename} ${html.slice(0, 20000)}`.match(/(?:effective\s*)?(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})/i); if (!match) return new Date().toISOString().slice(0, 10); const month = new Date(`${match[2]} 1, 2000`).getMonth() + 1; return `${match[3]}-${String(month).padStart(2, "0")}-${String(match[1]).padStart(2, "0")}`; }
+function isEffectiveDate(value: string) {
+  const date = new Date(`${value}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
 function sha256(value: Buffer) { return createHash("sha256").update(value).digest("hex"); }
 function dbHeaders(config: DbConfig) { return { apikey: config.serviceKey, Authorization: `Bearer ${config.serviceKey}`, "Content-Type": "application/json" }; }
 async function getMonitor(config: DbConfig) { const response = await fetch(`${config.url}/rest/v1/ndis_pricing_source_monitors?id=eq.official-ndis&select=*`, { headers: dbHeaders(config), cache: "no-store" }); return response.ok ? (await response.json() as any[])[0] : null; }
 async function saveMonitor(config: DbConfig, value: any) { const body = { id: "official-ndis", source_url: OFFICIAL_PAGE, last_checked_at: value.checkedAt, page_checksum: value.pageChecksum, status: value.status, alert_status: value.alertStatus, detail: value.detail, detected_download_url: value.detectedDownloadUrl, detected_filename: value.detectedFilename, detected_checksum: value.detectedChecksum, draft_version_id: value.draftVersionId, updated_at: value.checkedAt }; const response = await fetch(`${config.url}/rest/v1/ndis_pricing_source_monitors?on_conflict=id`, { method: "POST", headers: { ...dbHeaders(config), Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify(body) }); if (!response.ok) throw new Error("The NDIS pricing monitor state could not be saved."); return (await response.json() as unknown[])[0]; }
 
 async function importCatalogueDraft(config: DbConfig, source: Buffer, filename: string, sourceUrl: string, effectiveFrom: string) {
-  const rows = await parseNdisCatalogueRows(source, filename); const headers = rows[0]?.map(normaliseHeader) || []; const columns = resolveColumns(headers);
-  if (columns.code < 0 || columns.name < 0 || columns.unit < 0 || !columns.priceColumns.length) throw new Error("The official catalogue format changed and needs developer review.");
-  const versionId = randomUUID(); const items = rows.slice(1).flatMap((row) => toItems(row, columns, versionId, effectiveFrom));
-  if (!items.length) throw new Error("No positive support prices were found in the official CSV.");
+  const versionId = randomUUID();
+  const { items, sourceRows } = await readOfficialNdisPrices(source, filename, versionId, effectiveFrom);
   const headersDb = dbHeaders(config);
   const importMethod = filename.toLowerCase().endsWith(".xlsx") ? "automatic_official_ndis_xlsx" : "automatic_official_ndis_csv";
-  const version = await fetch(`${config.url}/rest/v1/ndis_pricing_versions`, { method: "POST", headers: headersDb, body: JSON.stringify({ id: versionId, organisation_id: null, version_name: `Official NDIS pricing effective ${effectiveFrom}`, effective_from: effectiveFrom, source_name: "National Disability Insurance Agency", source_url: sourceUrl, source_filename: filename, import_method: importMethod, checksum: sha256(source), status: "draft", import_summary: { rows: items.length, sourceRows: rows.length - 1 }, validation_warnings: ["Developer review and explicit publication are required."] }) });
+  const version = await fetch(`${config.url}/rest/v1/ndis_pricing_versions`, { method: "POST", headers: headersDb, body: JSON.stringify({ id: versionId, organisation_id: null, version_name: `Official NDIS pricing effective ${effectiveFrom}`, effective_from: effectiveFrom, source_name: "National Disability Insurance Agency", source_url: sourceUrl, source_filename: filename, import_method: importMethod, checksum: sha256(source), status: "draft", import_summary: { rows: items.length, sourceRows }, validation_warnings: ["Developer review and explicit publication are required."] }) });
   if (!version.ok) throw new Error("The platform pricing draft could not be saved.");
   for (let i = 0; i < items.length; i += 500) { const response = await fetch(`${config.url}/rest/v1/ndis_support_items`, { method: "POST", headers: headersDb, body: JSON.stringify(items.slice(i, i + 500)) }); if (!response.ok) throw new Error("The platform support prices could not be saved."); }
-  await fetch(`${config.url}/rest/v1/ndis_pricing_import_jobs`, { method: "POST", headers: headersDb, body: JSON.stringify({ organisation_id: null, import_method: importMethod, source_url: sourceUrl, source_filename: filename, status: "completed", started_at: new Date().toISOString(), completed_at: new Date().toISOString(), result_pricing_version_id: versionId }) });
+  const completed = await fetch(`${config.url}/rest/v1/ndis_pricing_import_jobs`, { method: "POST", headers: headersDb, body: JSON.stringify({ organisation_id: null, import_method: importMethod, source_url: sourceUrl, source_filename: filename, status: "completed", started_at: new Date().toISOString(), completed_at: new Date().toISOString(), result_pricing_version_id: versionId }) });
+  if (!completed.ok) throw new Error("The catalogue rows were saved, but the import could not be marked complete.");
   return { versionId, itemCount: items.length };
 }
-async function createDiff(config: DbConfig, draftId: string) { const headers = dbHeaders(config); const [draftResponse, activeResponse] = await Promise.all([fetch(`${config.url}/rest/v1/ndis_support_items?pricing_version_id=eq.${draftId}&select=support_item_number,support_item_name,support_category,price_limit,state_or_region,remote_type`, { headers }), fetch(`${config.url}/rest/v1/ndis_pricing_versions?organisation_id=is.null&status=eq.active&select=id&limit=1`, { headers })]); const active = activeResponse.ok ? (await activeResponse.json() as any[])[0] : null; const draft = draftResponse.ok ? await draftResponse.json() as any[] : []; let old: any[] = []; if (active) { const response = await fetch(`${config.url}/rest/v1/ndis_support_items?pricing_version_id=eq.${active.id}&select=support_item_number,support_item_name,support_category,price_limit,state_or_region,remote_type`, { headers }); if (response.ok) old = await response.json(); } const key = (x:any) => `${x.support_item_number}|${x.state_or_region || ""}|${x.remote_type || ""}`; const oldMap = new Map(old.map(x => [key(x), x])); const draftMap = new Map(draft.map(x => [key(x), x])); let changedPrice=0, changedName=0, changedCategory=0; for (const [k, item] of draftMap) { const prior:any=oldMap.get(k); if (!prior) continue; if (Number(prior.price_limit)!==Number((item as any).price_limit)) changedPrice++; if(prior.support_item_name!==(item as any).support_item_name) changedName++; if(prior.support_category!==(item as any).support_category) changedCategory++; } await fetch(`${config.url}/rest/v1/ndis_pricing_version_diffs`, { method:"POST", headers, body:JSON.stringify({ organisation_id:null, draft_pricing_version_id:draftId, compared_against_version_id:active?.id||null, new_items_count:[...draftMap.keys()].filter(k=>!oldMap.has(k)).length, removed_items_count:[...oldMap.keys()].filter(k=>!draftMap.has(k)).length, changed_price_count:changedPrice, changed_name_count:changedName, changed_category_count:changedCategory, diff_summary:{draftRows:draft.length,activeRows:old.length} }) }); }
+async function readSupportItems(config: DbConfig, versionId: string) {
+  const headers = dbHeaders(config);
+  const result = await readNdisPricingPages(async (offset, limit) => {
+    const response = await fetch(`${config.url}/rest/v1/ndis_support_items?pricing_version_id=eq.${encodeURIComponent(versionId)}&price_limit=gt.0&select=support_item_number,support_item_name,support_category,unit_type,time_band,state_or_region,remote_type,price_limit&order=id.asc&offset=${offset}&limit=${limit}`, { headers, cache: "no-store" });
+    return response.ok ? { data: await response.json() as CommonServiceFee[], error: "" } : { data: null, error: "The catalogue rows could not be read." };
+  });
+  if (!result.data) throw new Error(result.error);
+  return result.data;
+}
 
-type Columns={code:number;name:number;unit:number;category:number;priceColumns:Array<{index:number;region:string;remoteType:string}>};
-function resolveColumns(headers:string[]):Columns { const find=(...terms:string[])=>headers.findIndex(h=>terms.some(t=>h.includes(t))); return { code:find("support item number","support item code","item number"), name:find("support item name","support item description","item name"), unit:find("unit type","unit of measure","unit"), category:find("support category"), priceColumns:headers.map((h,index)=>({h,index})).filter(x=>/price limit|national non remote|remote|very remote|nsw|vic|qld|wa|sa|tas|act|nt/.test(x.h)).map(x=>({index:x.index,region:inferRegion(x.h),remoteType:inferRemoteType(x.h)})) }; }
-function toItems(row:string[],c:Columns,versionId:string,effectiveFrom:string):SupportItem[]{ const code=cell(row,c.code),name=cell(row,c.name); if(!code||!name)return[]; return c.priceColumns.flatMap(p=>{const price=parsePrice(cell(row,p.index)); return price===null?[]:[{id:randomUUID(),pricing_version_id:versionId,support_item_number:code,support_item_name:name,support_category:cell(row,c.category)||null,unit_type:cell(row,c.unit)||"each",state_or_region:p.region||null,remote_type:p.remoteType,price_limit:price,gst_code:"GST-free",effective_from:effectiveFrom,metadata:{source:"official-ndis-monitor"}}]}); }
-function normaliseHeader(v:string){return v.replace(/^\uFEFF/,"").toLowerCase().replace(/[_-]+/g," ").replace(/\s+/g," ").trim();} function cell(r:string[],i:number){return i>=0?String(r[i]||"").trim():"";} function parsePrice(v:string){const n=Number(v.replace(/[$,\s]/g,""));return Number.isFinite(n)&&n>0?Math.round(n*100)/100:null;} function inferRemoteType(h:string){return h.includes("very remote")?"very_remote":h.includes("remote")?"remote":"non_remote";} function inferRegion(h:string){return ["nsw","vic","qld","wa","sa","tas","act","nt"].find(r=>new RegExp(`\\b${r}\\b`).test(h))?.toUpperCase()||(h.includes("national")?"National":"");}
+async function createDiff(config: DbConfig, draftId: string) {
+  const headers = dbHeaders(config);
+  const activeResponse = await fetch(`${config.url}/rest/v1/ndis_pricing_versions?organisation_id=is.null&status=eq.active&select=id&order=effective_from.desc&limit=1`, { headers, cache: "no-store" });
+  if (!activeResponse.ok) throw new Error("The previous catalogue could not be read for comparison.");
+  const [active] = await activeResponse.json() as Array<{ id: string }>;
+  const [draft, previous] = await Promise.all([readSupportItems(config, draftId), active ? readSupportItems(config, active.id) : []]);
+  const key = (item: CommonServiceFee) => [item.support_item_number, item.state_or_region || "", item.remote_type || ""].join("|");
+  const oldMap = new Map(previous.map((item) => [key(item), item]));
+  const draftMap = new Map(draft.map((item) => [key(item), item]));
+  const matched = [...draftMap].flatMap(([id, item]) => {
+    const before = oldMap.get(id);
+    return before ? [{ before, item }] : [];
+  });
+  const saved = await fetch(`${config.url}/rest/v1/ndis_pricing_version_diffs`, { method: "POST", headers, body: JSON.stringify({
+    organisation_id: null, draft_pricing_version_id: draftId, compared_against_version_id: active?.id || null,
+    new_items_count: [...draftMap.keys()].filter((id) => !oldMap.has(id)).length,
+    removed_items_count: [...oldMap.keys()].filter((id) => !draftMap.has(id)).length,
+    changed_price_count: matched.filter(({ before, item }) => Number(before.price_limit) !== Number(item.price_limit)).length,
+    changed_name_count: matched.filter(({ before, item }) => before.support_item_name !== item.support_item_name).length,
+    changed_category_count: matched.filter(({ before, item }) => before.support_category !== item.support_category).length,
+    diff_summary: { draftRows: draft.length, activeRows: previous.length }
+  }) });
+  if (!saved.ok) throw new Error("The catalogue comparison could not be saved.");
+}
+
+export async function readOfficialNdisPrices(source: Buffer, filename: string, versionId: string, effectiveFrom: string) {
+  if (!isEffectiveDate(effectiveFrom)) throw new Error("Enter the catalogue effective date.");
+  const rows = await parseNdisCatalogueRows(source, filename);
+  const headers = rows[0]?.map((value) => value.replace(/^\uFEFF/, "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim()) || [];
+  const column = (...labels: string[]) => headers.findIndex((header) => labels.includes(header));
+  const code = column("support item number", "support item ref", "support item code", "item number");
+  const name = column("support item name", "support item description", "item name");
+  const unit = column("unit", "unit type", "unit of measure");
+  const category = column("support category name", "support category");
+  const registration = column("registration group name", "registration group");
+  const start = column("start date", "effective from");
+  const end = column("end date", "effective to");
+  const quote = column("quote", "quote required", "quotable");
+  const itemType = column("type", "support item type");
+  const timeBand = column("time band");
+  const priceColumns = headers.flatMap((label, index) => {
+    if (!/\b(?:price limit|maximum price|national|remote|nsw|vic|qld|wa|sa|tas|act|nt)\b/.test(label)
+      || /\b(?:unregistered|registered|description|notes|type)\b/.test(label)) return [];
+    const region = label.match(/\b(nsw|vic|qld|wa|sa|tas|act|nt)\b/)?.[0].toUpperCase()
+      || (label.includes("national") ? "National" : null);
+    const remoteType = /\bvery remote\b/.test(label) ? "very_remote" : /\bremote\b/.test(label) && !/\bnon remote\b/.test(label) ? "remote" : "non_remote";
+    return [{ index, label, region, remoteType }];
+  });
+  if (code < 0 || name < 0 || unit < 0 || !priceColumns.length) throw new Error("The official catalogue format changed and needs developer review.");
+  if (headers.some((label) => /\b(?:unregistered|registered)\b/.test(label) && /\b(?:national|remote|price|maximum)\b/.test(label))) {
+    throw new Error("The catalogue distinguishes provider registration rates. Review the format before importing.");
+  }
+  const cell = (row: string[], index: number) => (row[index] || "").trim();
+  const items = rows.slice(1).flatMap((row) => {
+    if (!cell(row, code) || !cell(row, name) || /^(y|yes|true)$/i.test(cell(row, quote)) || /quotable/i.test(cell(row, itemType))) return [];
+    const rowStart = catalogueDate(cell(row, start));
+    const rowEnd = catalogueDate(cell(row, end));
+    const effectiveStart = rowStart && rowStart > effectiveFrom ? rowStart : effectiveFrom;
+    if (rowEnd && rowEnd < effectiveStart) return [];
+    const unitCode = cell(row, unit);
+    const units: Record<string, string> = { H: "hour", E: "each", D: "day", WK: "week", MON: "month", YR: "year" };
+    return priceColumns.flatMap((column) => {
+      const price = Number(cell(row, column.index).replace(/[$,\s]/g, ""));
+      if (!Number.isFinite(price) || price <= 0) return [];
+      return [{
+        id: randomUUID(), pricing_version_id: versionId, support_item_number: cell(row, code), support_item_name: cell(row, name),
+        support_category: cell(row, category) || null, registration_group: cell(row, registration) || null, unit_type: units[unitCode] || unitCode || "each",
+        time_band: cell(row, timeBand) || null, state_or_region: column.region, remote_type: column.remoteType,
+        price_limit: Math.round(price * 100) / 100, gst_code: "GST-free", effective_from: effectiveStart, effective_to: rowEnd,
+        metadata: { source: "official-ndis-monitor", sourcePriceColumn: column.label }
+      }];
+    });
+  });
+  if (!items.length) throw new Error("No positive support prices were found in the official catalogue.");
+  return { items, sourceRows: rows.length - 1 };
+}
+
+function catalogueDate(value: string) {
+  if (!value || /^(?:3999|9999)-?12-?31$/.test(value)) return null;
+  const date = value.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
+  if (!isEffectiveDate(date)) throw new Error("A catalogue item has an unrecognised date. Review the file before importing.");
+  return date;
+}

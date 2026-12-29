@@ -13,6 +13,11 @@ name: NDIS catalogue relay
 #     - cron: "15 19 * * 1"
 on:
   workflow_dispatch:
+    inputs:
+      effective_from:
+        description: "Official effective date (YYYY-MM-DD); verify against the pricing schedule"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -82,16 +87,15 @@ jobs:
         env:
           INGEST_SECRET: ${{ secrets.NDIS_CATALOGUE_INGEST_SECRET }}
           INGEST_URL: ${{ vars.NDIS_CATALOGUE_INGEST_URL }}
+          EFFECTIVE_FROM: ${{ inputs.effective_from }}
         shell: bash
         run: |
           set -euo pipefail
           test -n "$INGEST_SECRET"
           endpoint="${INGEST_URL:-https://www.empowernotes.org/api/cron/ndis-catalogue-ingest}"
-          month="$(date -u +%m)"
-          year="$(date -u +%Y)"
-          if [ "$month" -lt 7 ]; then year="$((year - 1))"; fi
+          test "$(date -u -d "$EFFECTIVE_FROM" +%F)" = "$EFFECTIVE_FROM"
           curl --fail-with-body --location --retry 2 \
             --header "Authorization: Bearer $INGEST_SECRET" \
-            --form "effectiveFrom=${year}-07-01" \
+            --form "effectiveFrom=$EFFECTIVE_FROM" \
             --form "file=@ndis-support-catalogue.xlsx;type=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" \
             "$endpoint"
