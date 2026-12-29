@@ -108,6 +108,14 @@ test("catalogue reads pass the API row cap and do not return partial data after 
   assert.equal(failed.error, "failed page");
 });
 
+test("the invoice period, service picker and preview share the service-local pricing date", async () => {
+  const workspace = await readFile(new URL("../components/billing/NativeBillingWorkspace.tsx", import.meta.url), "utf8");
+  assert.match(workspace, /const deliveredServices = useMemo[\s\S]*?const date = getBillingServiceDate\(service\);[\s\S]*?date >= invoicePeriodStart[\s\S]*?date <= invoicePeriodEnd/);
+  assert.match(workspace, /shiftDate: getBillingServiceDate\(service\)/);
+  assert.match(workspace, /const uninvoicedDates[\s\S]*?\.map\(getBillingServiceDate\)/);
+  assert.match(workspace, /const serviceDate = getBillingServiceDate\(shift\);\s*const serviceLine = \{ shiftId, date: serviceDate/);
+});
+
 test("the December worksheet format imports only real price columns and normalises hourly units", async () => {
   const parser = await load("lib/ndis-catalogue-parser.ts", { jszip: { default: JSZip }, "@xmldom/xmldom": { DOMParser } }, { Buffer });
   const { readOfficialNdisPrices } = await load("lib/ndis-pricing-monitor.ts", {

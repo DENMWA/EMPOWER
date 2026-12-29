@@ -42,3 +42,28 @@ The publication switch must not change an existing invoice's saved rates.
 Before production, obtain complete, verified historical catalogues, review
 regional applicability and January provider-registration price differences,
 and validate the intended catalogue in Preview before any release decision.
+
+## Isolated browser walkthrough
+
+Start the local test backend with the official December workbook:
+
+```powershell
+node scripts/ndis-browser-fixture.mjs path-to-december-workbook.xlsx
+```
+
+In another terminal, start Next.js with fixture-only settings:
+
+```powershell
+$env:NEXT_PUBLIC_SUPABASE_URL = 'http://127.0.0.1:4083'
+$env:NEXT_PUBLIC_SUPABASE_ANON_KEY = 'fixture-anon'
+$env:SUPABASE_SERVICE_ROLE_KEY = 'fixture-service'
+npm.cmd run dev -- --hostname 127.0.0.1 --port 3005
+```
+
+Open `http://127.0.0.1:4083/fixture-signin`. The synthetic client has two
+completed two-hour services with code `01_019_0120_1_1`. The December
+service starts at Sydney midnight but is still dated 30 November in UTC.
+Approve both displayed rates and preview, then generate one draft.
+Download the saved PDF and CSV: both should show 30 November at A$59.01,
+1 December at A$63.42, and a combined total of A$244.86. The loopback-only
+fixture stores the draft in memory and does not call hosted APIs.

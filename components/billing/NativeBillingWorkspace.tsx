@@ -121,12 +121,13 @@ export function NativeBillingWorkspace() {
   const clientInvoices = selectedClient ? records.invoices.filter((invoice) => invoice.participantId === selectedClient.id) : [];
   const clientInvoiceIds = new Set(clientInvoices.map((invoice) => invoice.id));
   const exceptionLines = records.invoiceLines.filter((line) => line.exceptionReason && clientInvoiceIds.has(line.invoiceId));
-  const deliveredServices = selectedClient ? records.shifts.filter((service) =>
-    service.participantId === selectedClient.id
+  const deliveredServices = useMemo(() => selectedClient ? records.shifts.filter((service) => {
+    const date = getBillingServiceDate(service);
+    return service.participantId === selectedClient.id
       && service.status === "completed"
-      && service.startTime.slice(0, 10) >= invoicePeriodStart
-      && service.startTime.slice(0, 10) <= invoicePeriodEnd
-  ).sort((left, right) => left.startTime.localeCompare(right.startTime)) : [];
+      && date >= invoicePeriodStart
+      && date <= invoicePeriodEnd;
+  }).sort((left, right) => left.startTime.localeCompare(right.startTime)) : [], [records.shifts, selectedClient, invoicePeriodStart, invoicePeriodEnd]);
   const deliveredHours = deliveredServices.reduce((total, service) => total + formatServiceHours(service.startTime, service.endTime), 0);
   const invoiceServiceRows: RosterShift[] = deliveredServices.map((service) => rosterServices.find((shift) => shift.id === service.rosterShiftId) || {
     id: service.rosterShiftId || service.id,
@@ -135,7 +136,7 @@ export function NativeBillingWorkspace() {
     workerId: service.staffId,
     workerName: service.staffName,
     supportType: service.supportType,
-    shiftDate: service.startTime.slice(0, 10),
+    shiftDate: getBillingServiceDate(service),
     startTime: formatServiceTime(service.startTime),
     endTime: formatServiceTime(service.endTime),
     location: service.location,
@@ -262,7 +263,8 @@ export function NativeBillingWorkspace() {
     const invoicedShiftIds = new Set(records.invoiceLines.filter((line) => line.approvalStatus !== "needs_correction").map((line) => line.shiftId));
     const uninvoicedDates = records.shifts
       .filter((service) => service.participantId === selectedClient.id && service.status === "completed" && !invoicedShiftIds.has(service.id))
-      .map((service) => service.startTime.slice(0, 10))
+      .map(getBillingServiceDate)
+      .filter(Boolean)
       .sort();
     const key = `${selectedClient.id}:${uninvoicedDates.join(",")}`;
     if (!uninvoicedDates.length || autoPeriodKey.current === key) return;
@@ -1317,10 +1319,11 @@ function getInvoicePreview(
     const rate = (draft.source === "service_agreement" ? agreementItem?.agreedRate : draft.source === "manual" ? Number(draft.manualRate || 0) : supportItem?.priceLimit) || 0;
     const quantity = unit ? getBillableQuantity(shift, unit) : 0;
     const ndisLimit = supportItem?.priceLimit ?? agreementItem?.ndisPriceLimit ?? null;
-    const review = !draft.approved || !code || !rate || (draft.source === "manual" && ndisLimit !== null && rate > ndisLimit);
-    const serviceLine = { shiftId, date: shift.startTime.slice(0, 10), startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code, quantity, unit, source: formatRateSource(draft.source), amount: Math.round(quantity * rate * 100) / 100, review };
+    const review = !draft.approved || !supportItem || !rate || (draft.source === "manual" && ndisLimit !== null && rate > ndisLimit);
+    const serviceDate = getBillingServiceDate(shift);
+    const serviceLine = { shiftId, date: serviceDate, startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code, quantity, unit, source: formatRateSource(draft.source), amount: Math.round(quantity * rate * 100) / 100, review };
     if (!includedTravel[shiftId] || !shift.travelKilometres || !shift.travelRatePerKilometre) return [serviceLine];
-    return [serviceLine, { shiftId: `${shiftId}-travel`, date: shift.startTime.slice(0, 10), startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code: shift.travelSupportItemNumber || "Travel", quantity: shift.travelKilometres, unit: "km", source: "Service Agreement Rate", amount: Math.round(shift.travelKilometres * shift.travelRatePerKilometre * 100) / 100, review: true }];
+    return [serviceLine, { shiftId: `${shiftId}-travel`, date: serviceDate, startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code: shift.travelSupportItemNumber || "Travel", quantity: shift.travelKilometres, unit: "km", source: "Service Agreement Rate", amount: Math.round(shift.travelKilometres * shift.travelRatePerKilometre * 100) / 100, review: true }];
   });
   const subtotal = Math.round(lines.reduce((total, line) => total + line.amount, 0) * 100) / 100;
   return { lines, serviceCount: Object.values(selectedServices).filter(Boolean).length, quantity: lines.reduce((total, line) => total + line.quantity, 0), subtotal, gst: 0, total: subtotal, reviewCount: lines.filter((line) => line.review).length };
