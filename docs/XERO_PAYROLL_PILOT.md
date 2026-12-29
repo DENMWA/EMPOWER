@@ -15,16 +15,16 @@ The pilot sends drafts to Xero's **Australian Demo Company** from the protected 
    | `XERO_CLIENT_SECRET` | The pilot app's Client secret |
    | `XERO_REDIRECT_URI` | The exact HTTPS callback registered with Xero |
 
-4. Apply [the payroll SQL](../supabase/xero-payroll-timesheets.sql) to the roster pilot Supabase project (`zszaxthnldhxcrutredp`) only. Create a **Preview** deployment from `staging/roster`, then open its stable branch URL.
+4. Apply [the payroll SQL](../supabase/xero-payroll-timesheets.sql) and then [the reviewed export SQL](../supabase/xero-reviewed-payroll.sql) to the roster pilot Supabase project (`zszaxthnldhxcrutredp`) only. Create a **Preview** deployment from `staging/roster`, then open its stable branch URL.
 
 ## Demo acceptance test
 
 1. Sign into **EmpowerNotes Roster Pilot (Test)** as its owner. Open **Admin > Settings > Xero Payroll > Connect Xero**. Select only **Demo Company (AU)** and return to Settings. Sign into the Vercel preview with the same browser before starting.
-2. Use a synthetic worker's finished, manager-approved shift with verified start and finish timestamps. Use the worker's actual shift date and the matching pay period in the demo's payroll calendar. Choose **Open timesheets**, select the test worker, demo employee, hourly earnings rate and dates, and preview. Confirm the hours without sending. Check Xero to confirm preview created nothing.
-3. Confirm and send once. Verify the Xero timesheet is a **Draft** and the daily hours match. Resubmit the same period and confirm EmpowerNotes blocks the duplicate. No pay run is part of this test.
+2. Use a synthetic worker's finished, manager-approved shift with verified start and finish timestamps. In **Open timesheets**, select the worker, demo employee, and the matching dates from the demo payroll calendar. Review approved hours, map each used bucket to an active hourly pay item, and allocate paid and unpaid minutes per shift. The review must account for all clock minutes and does not calculate award rates. Do not enter allowance units, minimum-engagement top-ups or other adjustments into the hours.
+3. Preview, check the exact earnings lines, and send once. Verify the Xero timesheet is a **Draft** and the earnings lines match. Resubmit the same period and confirm EmpowerNotes blocks the duplicate. The review snapshot stays with the export reservation. No pay run is part of this test.
 4. Test a staff login and an owner of a different staging workspace: neither can access the API. Test an approved shift with two workers: it must be flagged for review, not exported.
 
-This pilot covers same-day, single-worker shifts with a reviewed hourly earnings rate; overnight shifts, multiple workers, overlaps and incomplete clock evidence are not exported. Use synthetic fixtures only. If a send cannot be confirmed, reconcile it against the Demo Company before any retry. Never assume an error means Xero didn't receive the draft.
+This pilot covers same-day, single-worker shifts with manually reviewed hourly earnings. If a period contains unresolved work such as overnight shifts, multiple workers, overlaps, broken work periods or missing clock evidence, send no draft. Use the payroll CSV for accountant review. Use synthetic fixtures only. If a send or its earnings lines cannot be confirmed, reconcile it against the Demo Company before any retry. Never assume an error means Xero didn't receive the draft.
 
 Run the simulated API regression tests with `node --test tests/xero-payroll-pilot.test.mjs`.
 
