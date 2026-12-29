@@ -1220,7 +1220,7 @@ test("service agreement updates preserve dates and relink eligible uninvoiced se
 
 test("invoice workspace renders durable completed services with delivered hours", async () => {
   const workspace = await source("components/billing/NativeBillingWorkspace.tsx");
-  assert.match(workspace, /const deliveredServices = selectedClient \? records\.shifts\.filter/);
+  assert.match(workspace, /const deliveredServices = useMemo\(\(\) => selectedClient \? records\.shifts\.filter/);
   assert.match(workspace, /service\.status === "completed"/);
   assert.match(workspace, /const deliveredHours = deliveredServices\.reduce/);
   assert.match(workspace, /Services rendered/);
