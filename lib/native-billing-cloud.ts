@@ -11,11 +11,12 @@ import type {
 } from "@/lib/native-billing";
 import { getNativeBillingRecords } from "@/lib/native-billing";
 import { isPresentationModeEnabled } from "@/lib/presentation-mode";
-import { getCurrentOrganisationId, getCurrentUserId, supabaseRequest, supabaseRpc } from "@/lib/supabase-rest";
+import { getCachedOrganisationId, getCurrentOrganisationId, getCurrentUserId, supabaseRequest, supabaseRpc } from "@/lib/supabase-rest";
 import type { StaffRecord } from "@/lib/staff-records";
 import { tenantStorageKey } from "@/lib/tenant-storage";
 import { readNdisPricingPages } from "@/lib/ndis-pricing-pages";
 import type { NdisRegistrationCheck, NdisRegistrationPricing } from "@/lib/ndis-registration-pricing";
+import { nextClientInvoiceNumber } from "@/lib/client-invoicing-entry";
 
 type CloudRow = Record<string, unknown>;
 let syncQueue = Promise.resolve();
@@ -42,10 +43,24 @@ export function waitForNativeBillingCloudSync() {
   return syncQueue;
 }
 
-export async function saveNativeInvoiceBundleToCloud(invoice: NativeInvoice, lines: NativeInvoiceLine[]) {
+export async function getNextClientInvoiceNumber(expectedOrganisationId: string) {
+  if (await getCurrentOrganisationId() !== expectedOrganisationId) throw new Error("The active workspace changed.");
+  const prefix = `EN-${new Date().getFullYear()}-`;
+  const query = new URLSearchParams({
+    select: "invoice_number", organisation_id: `eq.${expectedOrganisationId}`,
+    invoice_number: `like.${prefix}*`, order: "invoice_number.desc", limit: "1"
+  });
+  const result = await supabaseRequest<Array<{ invoice_number: string }>>("native_invoices", { query: query.toString() });
+  if (result.error || getCachedOrganisationId() !== expectedOrganisationId) throw new Error("The next invoice number could not be checked.");
+  const last = result.data?.[0]?.invoice_number;
+  return nextClientInvoiceNumber(prefix, last);
+}
+
+export async function saveNativeInvoiceBundleToCloud(invoice: NativeInvoice, lines: NativeInvoiceLine[], expectedOrganisationId?: string) {
   const organisationId = await getCurrentOrganisationId();
   const userId = getCurrentUserId();
   if (!organisationId || !userId) throw new Error("Sign in again before creating an invoice.");
+  if (expectedOrganisationId && organisationId !== expectedOrganisationId) throw new Error("The active workspace changed. Reopen the client before invoicing.");
   const result = await supabaseRpc("sync_native_invoice_bundle", {
     invoice_rows: [toInvoiceCloudRow(invoice, organisationId, userId)],
     invoice_line_rows: lines.map((line) => toInvoiceLineCloudRow(line, organisationId))
@@ -53,25 +68,33 @@ export async function saveNativeInvoiceBundleToCloud(invoice: NativeInvoice, lin
   if (result.error) throw new Error(result.error);
 }
 
-export async function loadTenantNativeBillingRecords(clients: ClientRecord[], staff: StaffRecord[]) {
+export async function loadTenantNativeBillingRecords(clients: ClientRecord[], staff: StaffRecord[], scope?: { clientId: string; expectedOrganisationId: string }) {
   if (typeof window === "undefined" || isPresentationModeEnabled()) return getNativeBillingRecords();
   const organisationId = await getCurrentOrganisationId();
+  if (scope && organisationId !== scope.expectedOrganisationId) throw new Error("The active workspace changed.");
   if (!organisationId) return getEmptyTenantBillingRecords();
+  const requestUser = getCurrentUserId();
+  const clientFilter = scope ? `&organisation_id=eq.${encodeURIComponent(organisationId)}&participant_id=eq.${encodeURIComponent(scope.clientId)}` : "";
+  const staffFilter = scope ? `&organisation_id=eq.${encodeURIComponent(organisationId)}` : "";
 
   const results = await Promise.all([
-    supabaseRequest<CloudRow[]>("support_shifts", { query: "select=*&order=start_time.desc" }),
-    supabaseRequest<CloudRow[]>("shift_staff", { query: "select=*" }),
-    supabaseRequest<CloudRow[]>("shift_notes", { query: "select=*" }),
+    supabaseRequest<CloudRow[]>("support_shifts", { query: `select=*&order=start_time.desc${clientFilter}` }),
+    supabaseRequest<CloudRow[]>("shift_staff", { query: `select=*${staffFilter}` }),
+    supabaseRequest<CloudRow[]>("shift_notes", { query: `select=*${clientFilter}` }),
     readNdisPricingPages((offset, limit) => supabaseRequest<CloudRow[]>("ndis_pricing_versions", { query: `select=*&order=effective_from.desc,id.asc&offset=${offset}&limit=${limit}` })),
     readNdisPricingPages((offset, limit) => supabaseRequest<CloudRow[]>("ndis_support_items", { query: `select=*&order=support_item_number.asc,id.asc&offset=${offset}&limit=${limit}` })),
-    supabaseRequest<CloudRow[]>("service_agreements", { query: "select=*&order=created_at.desc" }),
-    supabaseRequest<CloudRow[]>("service_agreement_items", { query: "select=*&order=created_at.desc" }),
-    supabaseRequest<CloudRow[]>("native_invoices", { query: "select=*&order=created_at.desc" }),
-    supabaseRequest<CloudRow[]>("native_invoice_lines", { query: "select=*&order=created_at.desc" }),
+    supabaseRequest<CloudRow[]>("service_agreements", { query: `select=*&order=created_at.desc${clientFilter}` }),
+    supabaseRequest<CloudRow[]>("service_agreement_items", { query: `select=*&order=created_at.desc${clientFilter}` }),
+    supabaseRequest<CloudRow[]>("native_invoices", { query: `select=*&order=created_at.desc${clientFilter}` }),
+    supabaseRequest<CloudRow[]>("native_invoice_lines", { query: `select=*&order=created_at.desc${clientFilter}` }),
     supabaseRequest<CloudRow[]>("ndis_provider_registration_checks", { query: "select=registration_group,registration_status,effective_from,effective_to" })
   ]);
 
-  if (results.slice(0, 9).some((result) => result.error)) return getEmptyTenantBillingRecords();
+  if (scope && (getCachedOrganisationId() !== organisationId || getCurrentUserId() !== requestUser)) throw new Error("The active workspace changed.");
+  if (results.slice(0, 9).some((result) => result.error)) {
+    if (scope) throw new Error("Client invoices and agreements could not be loaded.");
+    return getEmptyTenantBillingRecords();
+  }
 
   const [shiftRows, staffRows, noteRows, pricingRows, supportItemRows, agreementRows, agreementItemRows, invoiceRows, invoiceLineRows, registrationRows] = results.map((result) => result.data || []);
   const clientNames = new Map(clients.map((client) => [client.id, client.name]));
@@ -100,7 +123,21 @@ export async function loadTenantNativeBillingRecords(clients: ClientRecord[], st
     })
   };
 
-  window.sessionStorage.setItem(tenantStorageKey("empowernotes:native-billing-records"), JSON.stringify(records));
+  if (scope) {
+    const previous = getNativeBillingRecords();
+    const merge = <T extends { participantId: string }>(existing: T[], current: T[]) =>
+      [...existing.filter((row) => row.participantId !== scope.clientId), ...current];
+    window.sessionStorage.setItem(tenantStorageKey("empowernotes:native-billing-records"), JSON.stringify({
+      ...records,
+      shifts: merge(previous.shifts, records.shifts),
+      agreements: merge(previous.agreements, records.agreements),
+      agreementItems: merge(previous.agreementItems, records.agreementItems),
+      invoices: merge(previous.invoices, records.invoices),
+      invoiceLines: merge(previous.invoiceLines, records.invoiceLines)
+    }));
+  } else {
+    window.sessionStorage.setItem(tenantStorageKey("empowernotes:native-billing-records"), JSON.stringify(records));
+  }
   return records;
 }
 

@@ -4,6 +4,7 @@ import { AdminGate } from "@/components/admin/AdminGate";
 import { HouseManagementCard } from "@/components/admin/HouseManagementCard";
 import { ClientProfiles } from "@/components/participants/ClientProfiles";
 import { PageHeader, Section, StatusBadge } from "@/components/ui";
+import { clientInvoicingPilotEnabled } from "@/lib/client-invoicing-entry";
 
 export default function AdminClientsPage() {
   return (
@@ -26,8 +27,9 @@ export default function AdminClientsPage() {
         <HouseManagementCard />
       </Section>
       <Section>
-        <ClientProfiles admin />
+        <ClientProfiles admin invoicingPilot={clientInvoicingPilotEnabled(process.env)} />
       </Section>
     </AdminGate>
   );
 }
+

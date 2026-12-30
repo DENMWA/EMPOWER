@@ -1,10 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Eye, FileDown, Plus, ReceiptText, Save, ShieldAlert } from "lucide-react";
 import { Card, StatusBadge } from "@/components/ui";
 import { ClientIdentity } from "@/components/participants/PrivateClientPhoto";
-import { getTenantClients, type ClientRecord } from "@/lib/client-records";
+import { getTenantClients, getVerifiedBillingClient, type ClientRecord } from "@/lib/client-records";
 import { getTenantRetainedRecords, type RetainedRecord } from "@/lib/retained-records";
 import { getTenantStaffInvites } from "@/lib/staff-records";
 import {
@@ -35,10 +36,11 @@ import {
   type InvoiceRateSource
 } from "@/lib/native-billing";
 import { NDIS_REGISTRATION_PRICING_START } from "@/lib/ndis-registration-pricing";
-import { loadTenantNativeBillingRecords, saveNativeInvoiceBundleToCloud } from "@/lib/native-billing-cloud";
+import { clientInvoicingHref, selectInvoicingClient, selectInvoicingServices, type ClientInvoicingEntry } from "@/lib/client-invoicing-entry";
+import { getNextClientInvoiceNumber, loadTenantNativeBillingRecords, saveNativeInvoiceBundleToCloud } from "@/lib/native-billing-cloud";
 import type { RosterShift } from "@/lib/roster";
 import { loadTenantRosterShifts } from "@/lib/roster-cloud";
-import { getStoredAccessToken, getCurrentOrganisationId } from "@/lib/supabase-rest";
+import { activeOrganisationUpdatedEvent, getCachedOrganisationId, getStoredAccessToken, getCurrentOrganisationId } from "@/lib/supabase-rest";
 import { getTenantDocumentRecords, type StoredDocumentRecord } from "@/lib/document-records";
 import { getInvoiceServicePreset, inferInvoiceServicePreset, invoiceServicePresets } from "@/lib/invoice-service-presets";
 
@@ -62,7 +64,7 @@ type AgreementDraftItem = {
   approved: boolean;
 };
 
-export function NativeBillingWorkspace() {
+export function NativeBillingWorkspace({ entry }: { entry?: ClientInvoicingEntry }) {
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [notes, setNotes] = useState<RetainedRecord[]>([]);
   const [records, setRecords] = useState<NativeBillingRecords>({ shifts: [], pricingVersions: [], supportItems: [], agreements: [], agreementItems: [], invoices: [], invoiceLines: [] });
@@ -87,6 +89,7 @@ export function NativeBillingWorkspace() {
   const [allowCancellations, setAllowCancellations] = useState(false);
   const [message, setMessage] = useState("");
   const [showBillingSetup, setShowBillingSetup] = useState(false);
+  const [clientContext, setClientContext] = useState<{ status: "loading" | "missing" | "ready" | "error"; organisationId: string }>({ status: "loading", organisationId: "" });
   const [showInvoicePreview, setShowInvoicePreview] = useState(false);
   const [showInvoiceHistory, setShowInvoiceHistory] = useState(false);
   const [savingAction, setSavingAction] = useState<"agreement" | "item" | "">("");
@@ -118,7 +121,7 @@ export function NativeBillingWorkspace() {
   const supportItems = useMemo(() => activePricingVersion
     ? records.supportItems.filter((item) => item.pricingVersionId === activePricingVersion.id)
     : [], [activePricingVersion, records.supportItems]);
-  const selectedClient = clients.find((client) => client.id === selectedClientId) || clients[0];
+  const selectedClient = selectInvoicingClient(clients, selectedClientId, entry);
   const selectedAgreement = selectedClient ? records.agreements.find((agreement) => agreement.participantId === selectedClient.id && agreement.status === "active") : undefined;
   const selectedSupportItem = supportItems.find((item) => item.id === selectedSupportItemId) || supportItems[0];
   const budgetRows = selectedClient ? getBudgetUsage(records, selectedClient.id) : [];
@@ -133,7 +136,7 @@ export function NativeBillingWorkspace() {
       && date <= invoicePeriodEnd;
   }).sort((left, right) => left.startTime.localeCompare(right.startTime)) : [], [records.shifts, selectedClient, invoicePeriodStart, invoicePeriodEnd]);
   const deliveredHours = deliveredServices.reduce((total, service) => total + formatServiceHours(service.startTime, service.endTime), 0);
-  const invoiceServiceRows: RosterShift[] = deliveredServices.map((service) => rosterServices.find((shift) => shift.id === service.rosterShiftId) || {
+  const invoiceServiceRows: RosterShift[] = deliveredServices.map((service) => rosterServices.find((shift) => shift.id === service.rosterShiftId && shift.participantId === service.participantId) || {
     id: service.rosterShiftId || service.id,
     participantId: service.participantId,
     participantName: service.participantName,
@@ -149,8 +152,9 @@ export function NativeBillingWorkspace() {
     noteRequired: false,
     noteCompleted: Boolean(service.noteRecordId)
   });
-  const invoicePreview = getInvoicePreview(records, selectedInvoiceServices, serviceRateDrafts, includedTravel);
-  const selectedServiceCount = Object.values(selectedInvoiceServices).filter(Boolean).length;
+  const visibleInvoiceSelections = selectInvoicingServices(deliveredServices, selectedInvoiceServices, selectedClient?.id);
+  const invoicePreview = getInvoicePreview(records, visibleInvoiceSelections, serviceRateDrafts, includedTravel);
+  const selectedServiceCount = Object.keys(visibleInvoiceSelections).length;
   const evidenceReviewCount = deliveredServices.filter((service) => !service.noteRecordId || !notes.some((note) => note.id === service.noteRecordId)).length;
 
   async function rankNdisPricing(service: NativeBillingRecords["shifts"][number], requestedPresetId?: string, force = false) {
@@ -191,6 +195,57 @@ export function NativeBillingWorkspace() {
   }
 
   useEffect(() => {
+    if (entry) {
+      let cancelled = false;
+      async function loadClientWorkspace() {
+        try {
+          const organisationId = await getCurrentOrganisationId();
+          if (cancelled) return;
+          if (!organisationId) {
+            setClientContext({ status: "error", organisationId: "" });
+            return;
+          }
+          const client = await getVerifiedBillingClient(entry!.clientId, organisationId);
+          if (cancelled || getCachedOrganisationId() !== organisationId) return;
+          if (!client) {
+            setClientContext({ status: "missing", organisationId });
+            return;
+          }
+          const [staff, clientNotes] = await Promise.all([
+            getTenantStaffInvites().catch(() => []),
+            getTenantRetainedRecords("progress-note").catch(() => [])
+          ]);
+          if (cancelled || getCachedOrganisationId() !== organisationId) return;
+          const billing = await loadTenantNativeBillingRecords([client], staff, { clientId: client.id, expectedOrganisationId: organisationId });
+          if (cancelled || getCachedOrganisationId() !== organisationId) return;
+          setClients([client]);
+          setNotes(clientNotes);
+          setRecords(billing);
+          setClientContext({ status: "ready", organisationId });
+        } catch {
+          if (!cancelled) setClientContext({ status: "error", organisationId: "" });
+        }
+      }
+      function invalidateClientContext(event: Event) {
+        const previousOrganisation = (event as CustomEvent<{ previous?: string }>).detail?.previous;
+        if (!previousOrganisation) return;
+        cancelled = true;
+        setClients([]);
+        setSelectedInvoiceServices({});
+        setClientContext({ status: "missing", organisationId: "" });
+      }
+      function refreshClientBilling() {
+        if (!cancelled) setRecords(getNativeBillingRecords());
+      }
+      window.addEventListener(activeOrganisationUpdatedEvent, invalidateClientContext);
+      window.addEventListener(nativeBillingUpdatedEvent, refreshClientBilling);
+      void loadClientWorkspace();
+      return () => {
+        cancelled = true;
+        window.removeEventListener(activeOrganisationUpdatedEvent, invalidateClientContext);
+        window.removeEventListener(nativeBillingUpdatedEvent, refreshClientBilling);
+      };
+    }
     async function loadRecords() {
       const [clientItems, staffItems, noteItems, documentItems] = await Promise.all([
         getTenantClients(true).catch(() => []),
@@ -239,7 +294,7 @@ export function NativeBillingWorkspace() {
       window.removeEventListener(nativeBillingUpdatedEvent, loadLocalRecords);
       window.removeEventListener("empowernotes:native-billing-cloud-status", showCloudStatus);
     };
-  }, []);
+  }, [entry]);
 
   function setBillingPeriod(preset: "daily" | "weekly" | "fortnightly" | "monthly") {
     const end = new Date();
@@ -252,7 +307,7 @@ export function NativeBillingWorkspace() {
   }
 
   useEffect(() => {
-    const client = clients.find((item) => item.id === selectedClientId) || clients[0];
+    const client = selectInvoicingClient(clients, selectedClientId, entry);
     const agreement = client ? records.agreements.find((item) => item.participantId === client.id && item.status === "active") : undefined;
     setAgreementName(agreement?.agreementName || (client ? `${client.name} NDIS service agreement` : ""));
     setAgreementStartDate(agreement?.startDate || new Date().toISOString().slice(0, 10));
@@ -261,7 +316,7 @@ export function NativeBillingWorkspace() {
     setRecipientType(agreement?.invoiceRecipientType || "plan_managed");
     setRecipientName(agreement?.invoiceRecipientName || client?.name || "");
     setRecipientEmail(agreement?.invoiceRecipientEmail || "");
-  }, [clients, selectedClientId, records.agreements]);
+  }, [clients, selectedClientId, entry, records.agreements]);
 
   useEffect(() => {
     if (!selectedClient) return;
@@ -623,7 +678,8 @@ export function NativeBillingWorkspace() {
   }
 
   async function generateHolisticInvoice(downloadPdf = false) {
-    const selections = Object.entries(selectedInvoiceServices)
+    if (!selectedClient || (entry && clientContext.organisationId !== getCachedOrganisationId())) return;
+    const selections = Object.entries(visibleInvoiceSelections)
       .filter(([, selected]) => selected)
       .map(([shiftId]) => {
         const service = records.shifts.find((item) => item.id === shiftId);
@@ -651,8 +707,18 @@ export function NativeBillingWorkspace() {
     const pdfWindow = downloadPdf ? openInvoicePdfWindow() : null;
     setCreatingInvoiceId(downloadPdf ? "pdf" : "batch");
     setMessage(downloadPdf ? "Creating your branded invoice PDF..." : "Creating participant invoice draft...");
-    const invoiceOrganisation = await getCurrentOrganisationId();
-    const result = createInvoiceFromServices(selections, notes, selectedClient, true);
+    let invoiceOrganisation: string;
+    let invoiceNumber: string | undefined;
+    try {
+      invoiceOrganisation = await getCurrentOrganisationId();
+      if (entry) invoiceNumber = await getNextClientInvoiceNumber(clientContext.organisationId);
+    } catch (error) {
+      pdfWindow?.close();
+      setCreatingInvoiceId("");
+      setMessage(getBillingError(error));
+      return;
+    }
+    const result = createInvoiceFromServices(selections, notes, selectedClient, true, invoiceNumber);
     if (result.error || !result.invoice) {
       pdfWindow?.close();
       setCreatingInvoiceId("");
@@ -661,7 +727,7 @@ export function NativeBillingWorkspace() {
     }
 
     try {
-      await saveNativeInvoiceBundleToCloud(result.invoice, result.lines);
+      await saveNativeInvoiceBundleToCloud(result.invoice, result.lines, entry ? clientContext.organisationId : undefined);
     } catch (error) {
       pdfWindow?.close();
       if (invoiceOrganisation && invoiceOrganisation === await getCurrentOrganisationId()) {
@@ -768,6 +834,16 @@ export function NativeBillingWorkspace() {
     setShowInvoicePreview((current) => !current);
   }
 
+  if (entry && clientContext.status !== "ready") {
+    return (
+      <Card>
+        <h2 className="text-lg font-semibold text-ink">{clientContext.status === "loading" ? "Loading client invoicing" : "Client invoicing unavailable"}</h2>
+        <p className="mt-1 text-sm text-slate-600" role="status">{clientContext.status === "loading" ? "Checking workspace access." : clientContext.status === "error" ? "Reconnect and reopen the client from Clients." : "This client isn't available in the current workspace."}</p>
+        <Link href="/admin/clients" className="mt-3 inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 underline">Back to Clients</Link>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <Card className="border-teal-100 bg-gradient-to-r from-white to-teal-50/40">
@@ -776,7 +852,8 @@ export function NativeBillingWorkspace() {
             <h1 className="text-2xl font-bold text-ink">Invoice Workspace</h1>
             <p className="mt-1 text-sm text-slate-600">Create invoices from delivered supports.</p>
           </div>
-          <StatusBadge label="NDIS aligned" tone="green" />
+          {entry ? <Link href="/admin/clients" className="inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 underline">Back to Clients</Link>
+            : <StatusBadge label="NDIS aligned" tone="green" />}
         </div>
       </Card>
 
@@ -785,13 +862,16 @@ export function NativeBillingWorkspace() {
       <Card className="border-slate-200">
         <div className="grid gap-4 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:items-end">
           <div>
-          <label className="grid gap-2 text-sm font-semibold text-slate-700">
+          {entry && selectedClient ? <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase text-teal-700">1. Client</p>
+            <Link href="/admin/billing" className="inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 underline">All client invoices</Link>
+          </div> : <label className="grid gap-2 text-sm font-semibold text-slate-700">
             <span><span className="mr-2 text-xs font-semibold uppercase text-teal-700">1. Client</span>Select client</span>
             <select className="min-h-11 rounded-md border border-slate-300 bg-white px-3" value={selectedClient?.id || ""} onChange={(event) => setSelectedClientId(event.target.value)}>
               {!clients.length ? <option>Add a client first</option> : null}
               {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
             </select>
-          </label>
+          </label>}
           </div>
           {selectedClient ? <div className="rounded-md border border-teal-100 bg-teal-50/40 p-3">
             <ClientIdentity client={selectedClient} detail={`Client No. ${formatClientNumber(selectedClient.id)} · ${selectedClient.primaryHouseName || selectedClient.serviceName || "No house assigned"}`} />
@@ -804,6 +884,22 @@ export function NativeBillingWorkspace() {
         </div>
       </Card>
 
+      {entry?.view === "agreement" && selectedClient ? <Card id="billing-service-agreement">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-semibold text-ink">Service agreement</h2>
+            {selectedAgreement ? <p className="mt-2 text-sm text-slate-700">{selectedAgreement.agreementName} · {formatInvoiceDisplayDate(selectedAgreement.startDate)} to {selectedAgreement.endDate ? formatInvoiceDisplayDate(selectedAgreement.endDate) : "ongoing"}</p>
+              : <p className="mt-2 text-sm text-slate-700">No active agreement for this client.</p>}
+          </div>
+          <Link href={clientInvoicingHref(selectedClient.id)} className="inline-flex min-h-10 items-center text-sm font-semibold text-teal-800 underline">Back to invoicing</Link>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-3 text-sm font-semibold text-teal-800">
+          <Link href="/admin/documents" className="inline-flex min-h-10 items-center underline">Document Vault</Link>
+          <Link href="/admin/billing" className="inline-flex min-h-10 items-center underline">Billing workspace</Link>
+        </div>
+      </Card> : null}
+
+      {entry?.view !== "agreement" ? <>
       <div className="grid gap-4 xl:grid-cols-2">
         {showBillingSetup ? <Card className="order-3">
           <h2 className="text-xl font-semibold text-ink">1. Pricing</h2>
@@ -1002,9 +1098,11 @@ export function NativeBillingWorkspace() {
               <h2 className="mt-1 text-xl font-semibold text-ink">Delivered services</h2>
               <p className="mt-1 text-sm text-slate-600">Eligible, uninvoiced services are selected automatically.</p>
             </div>
-            <button type="button" aria-expanded={showBillingSetup} aria-controls="billing-service-agreement" onClick={toggleBillingSetup} className="min-h-11 rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink">
+            {entry && selectedClient ? <Link href={clientInvoicingHref(selectedClient.id, "agreement")} className="inline-flex min-h-11 items-center rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink">
+              Service agreement
+            </Link> : <button type="button" aria-expanded={showBillingSetup} aria-controls="billing-service-agreement" onClick={toggleBillingSetup} className="min-h-11 rounded-md border border-slate-300 bg-white px-4 text-sm font-semibold text-ink">
               {showBillingSetup ? "Close billing settings" : "Billing settings"}
-            </button>
+            </button>}
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <BillingField label="Billing period from" value={invoicePeriodStart} onChange={setInvoicePeriodStart} type="date" />
@@ -1030,9 +1128,9 @@ export function NativeBillingWorkspace() {
             <StatusBadge label={invoicePreview.reviewCount || evidenceReviewCount ? `${Math.max(invoicePreview.reviewCount, evidenceReviewCount)} action required` : "Ready to review"} tone={invoicePreview.reviewCount || evidenceReviewCount ? "amber" : "green"} />
           </div>
           <div className="mt-4 space-y-3">
-            {!invoiceServiceRows.length ? <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-600">No delivered services were recorded for this client in the selected period.</p> : null}
+            {!invoiceServiceRows.length ? <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-600">{entry ? "No linked delivered supports for this client in the selected period." : "No delivered services were recorded for this client in the selected period."}</p> : null}
             {invoiceServiceRows.map((shift) => {
-              const billingService = records.shifts.find((item) => item.rosterShiftId === shift.id || item.id === shift.id);
+              const billingService = deliveredServices.find((item) => item.rosterShiftId === shift.id || item.id === shift.id);
               const availableAgreementItems = billingService
                 ? records.agreementItems.filter((item) => item.participantId === billingService.participantId && item.status === "active")
                 : [];
@@ -1175,7 +1273,7 @@ export function NativeBillingWorkspace() {
                       <label className="mt-3 inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-ink"><input type="checkbox" disabled={ratioMismatch || !selectedNdisItem || !hasValidSelectedRate || (rateDraft.source === "service_agreement" && !agreementItem)} checked={!ratioMismatch && Boolean(selectedNdisItem) && hasValidSelectedRate && rateDraft.approved} onChange={(event) => setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...rateDraft, approved: event.target.checked } }))} />{selectedNdisItem && hasValidSelectedRate && selectedLineTotal !== null ? `I authorise ${selectedSourceLabel.toLowerCase()} pricing at ${formatMoney(selectedLineTotal)}` : "Confirm an NDIS code and rate for this service date"}</label>
                     </div>
                   ) : null}
-                  {billingService && agreementItem?.allowTravel && agreementItem.allowKilometres ? (() => {
+                  {!entry && billingService && agreementItem?.allowTravel && agreementItem.allowKilometres ? (() => {
                     const travel = getTravelDraft(billingService.id);
                     const distance = Math.max(0, Number(travel.odometerEnd || 0) - Number(travel.odometerStart || 0));
                     return (
@@ -1277,7 +1375,7 @@ export function NativeBillingWorkspace() {
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" disabled={Boolean(creatingInvoiceId)} onClick={() => void exportInvoicePdf(invoice)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold disabled:cursor-wait disabled:bg-slate-100 disabled:text-slate-400"><FileDown size={16} /> Download PDF</button>
                     <button type="button" onClick={() => exportInvoiceCsv(invoice, lines)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold"><FileDown size={16} /> Download CSV</button>
-                    <button type="button" disabled={Boolean(savingInvoicePaymentId)} onClick={() => void markInvoicePaid(invoice)} className="rounded-md border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700 disabled:cursor-wait disabled:bg-slate-100 disabled:text-slate-400">{savingInvoicePaymentId === invoice.id ? "Saving..." : "Mark paid"}</button>
+                    {!entry ? <button type="button" disabled={Boolean(savingInvoicePaymentId)} onClick={() => void markInvoicePaid(invoice)} className="rounded-md border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700 disabled:cursor-wait disabled:bg-slate-100 disabled:text-slate-400">{savingInvoicePaymentId === invoice.id ? "Saving..." : "Mark paid"}</button> : null}
                   </div>
                 </div>
               );
@@ -1308,6 +1406,7 @@ export function NativeBillingWorkspace() {
           </div>
         </details> : null}
       </div>
+      </> : null}
 
     </div>
   );

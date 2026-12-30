@@ -577,7 +577,8 @@ export function createInvoiceFromServices(
   selections: InvoiceServiceSelection[],
   notes: RetainedRecord[],
   client?: ClientRecord,
-  deferCloudSync = false
+  deferCloudSync = false,
+  invoiceNumber?: string
 ) {
   const records = getNativeBillingRecords();
   if (!selections.length) return { invoice: null, lines: [], error: "Select at least one completed service." };
@@ -742,7 +743,7 @@ export function createInvoiceFromServices(
 
   const invoice: NativeInvoice = {
     id: invoiceId,
-    invoiceNumber: `EN-${new Date().getFullYear()}-${String(records.invoices.length + 1).padStart(5, "0")}`,
+    invoiceNumber: invoiceNumber || `EN-${new Date().getFullYear()}-${String(records.invoices.length + 1).padStart(5, "0")}`,
     participantId,
     participantName: shifts[0].participantName,
     participantNdisNumber: client?.ndisNumber || getStoredClients().find((item) => item.id === participantId)?.ndisNumber || "",

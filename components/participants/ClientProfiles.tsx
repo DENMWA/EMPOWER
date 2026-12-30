@@ -11,15 +11,17 @@ import { getSavedIncidentReports, type StoredIncidentReport } from "@/lib/incide
 import { getTenantRetainedRecords, type RetainedRecord } from "@/lib/retained-records";
 import { accessChangedEvent } from "@/lib/user-access";
 import { fullAdminRoles } from "@/lib/admin-permissions";
-import { getStoredAccessToken } from "@/lib/supabase-rest";
+import { activeOrganisationUpdatedEvent, getStoredAccessToken } from "@/lib/supabase-rest";
+import { clientInvoicingHref } from "@/lib/client-invoicing-entry";
 import { Power, ReceiptText, RotateCcw } from "lucide-react";
 
-export function ClientProfiles({ admin = false }: { admin?: boolean }) {
+export function ClientProfiles({ admin = false, invoicingPilot = false }: { admin?: boolean; invoicingPilot?: boolean }) {
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [documents, setDocuments] = useState<StoredDocumentRecord[]>([]);
   const [incidents, setIncidents] = useState<StoredIncidentReport[]>([]);
   const [progressNotes, setProgressNotes] = useState<RetainedRecord[]>([]);
   const [canControlLifecycle, setCanControlLifecycle] = useState(false);
+  const [canOpenInvoicing, setCanOpenInvoicing] = useState(false);
   const [message, setMessage] = useState("");
   // Supabase RLS has already reduced this list to the signed-in worker's assignments.
   const visibleClients = clients;
@@ -42,6 +44,36 @@ export function ClientProfiles({ admin = false }: { admin?: boolean }) {
     refreshClientRecords();
     if (admin) verifyLifecycleAccess();
   }, [admin, refreshClientRecords]);
+
+  useEffect(() => {
+    if (!admin || !invoicingPilot) return;
+    let request: AbortController | undefined;
+    async function checkBillingAccess() {
+      request?.abort();
+      setCanOpenInvoicing(false);
+      const token = getStoredAccessToken();
+      if (!token) return;
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const response = await fetch("/api/auth/access?mode=admin&permission=billing", {
+          headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal
+        });
+        const result = await response.json() as { allowed?: boolean };
+        if (!controller.signal.aborted) setCanOpenInvoicing(response.ok && result.allowed === true);
+      } catch {
+        if (!controller.signal.aborted) setCanOpenInvoicing(false);
+      }
+    }
+    void checkBillingAccess();
+    window.addEventListener(accessChangedEvent, checkBillingAccess);
+    window.addEventListener(activeOrganisationUpdatedEvent, checkBillingAccess);
+    return () => {
+      request?.abort();
+      window.removeEventListener(accessChangedEvent, checkBillingAccess);
+      window.removeEventListener(activeOrganisationUpdatedEvent, checkBillingAccess);
+    };
+  }, [admin, invoicingPilot]);
 
   async function verifyLifecycleAccess() {
     const token = getStoredAccessToken();
@@ -120,7 +152,10 @@ export function ClientProfiles({ admin = false }: { admin?: boolean }) {
               </div>
             ) : null}
             {admin && canControlLifecycle ? <ClientProfilePhotoManager client={client} onSaved={refreshClientRecords} /> : null}
-            {admin ? <Link href={`/admin/billing?clientId=${encodeURIComponent(client.id)}`} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-teal-200 bg-white px-4 text-sm font-semibold text-teal-800 hover:bg-teal-50"><ReceiptText size={16} aria-hidden="true" />Billing / Invoices</Link> : null}
+            {admin && (!invoicingPilot || canOpenInvoicing) ? <div className="flex flex-wrap gap-2">
+              <Link href={clientInvoicingHref(client.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-teal-200 bg-white px-4 text-sm font-semibold text-teal-800 hover:bg-teal-50"><ReceiptText size={16} aria-hidden="true" />{invoicingPilot ? "Open invoicing" : "Billing / Invoices"}</Link>
+              {invoicingPilot ? <Link href={clientInvoicingHref(client.id, "agreement")} className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold text-teal-800 hover:bg-teal-50">Service agreement</Link> : null}
+            </div> : null}
             <ParticipantProfile
               participant={client}
               colourSchemeId={client.colourSchemeId}
@@ -162,3 +197,4 @@ function extractField(body: string, field: string) {
   const match = body.match(new RegExp(`^${escaped}:\\s*(.+)$`, "im"));
   return match?.[1]?.trim() || "";
 }
+

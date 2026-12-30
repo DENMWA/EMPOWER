@@ -154,6 +154,20 @@ export async function getTenantClients(includeInactive = false) {
   return mergeClientRecords(cloudClients, storedClients, includeInactive);
 }
 
+export async function getVerifiedBillingClient(clientId: string, organisationId: string) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(clientId)) return null;
+  const query = new URLSearchParams({
+    select: "id,name,preferred_name,ndis_number,primary_house_name,service_name,profile_photo_path,status,deactivated_at,created_at",
+    id: `eq.${clientId}`,
+    organisation_id: `eq.${organisationId}`,
+    limit: "1"
+  });
+  const result = await supabaseRequest<SupabaseClientRow[]>("participants_or_clients", { query: query.toString() });
+  if (result.error) throw new Error("Client verification could not be completed.");
+  const row = result.data?.find((client) => client.id === clientId);
+  return row ? toClientRecord(row) : null;
+}
+
 export async function saveTenantClient(client: ClientRecord) {
   const storedClients = getStoredClients();
   const limit = checkActiveParticipantLimit(storedClients.some((item) => item.id === client.id) ? Math.max(0, storedClients.length - 1) : storedClients.length);
@@ -200,3 +214,4 @@ export async function saveTenantClient(client: ClientRecord) {
 
   return { savedToCloud: response.ok && Boolean(savedClient), error: result.error || "", clientId: savedClient?.id || client.id };
 }
+
