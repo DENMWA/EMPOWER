@@ -437,6 +437,28 @@ export function getShiftAssignedWorkers(shift: RosterShift) {
   return shift.assignedWorkers?.length ? shift.assignedWorkers : [{ id: shift.workerId, name: shift.workerName }];
 }
 
+export function canChangeRosterCover(shift: RosterShift) {
+  return shift.status === "Scheduled" && getShiftSignOffStatus(shift) === "Not started"
+    && !shift.actualStartTime && !shift.actualEndTime && !shift.shiftApprovedAt && !shift.noteCompleted;
+}
+
+export function assignManualRosterCover(
+  shift: RosterShift,
+  worker: { id: string; name: string },
+  replacedId = ""
+): RosterShift {
+  if (!canChangeRosterCover(shift) || !worker.id) return shift;
+  const assigned = getShiftAssignedWorkers(shift).filter((item) => item.id);
+  if (assigned.some((item) => item.id === worker.id)) return shift;
+  if (replacedId && !assigned.some((item) => item.id === replacedId)) return shift;
+  const required = /^([1-9]\d*):[1-9]\d*$/.exec(shift.staffingRatio || "1:1");
+  if (!replacedId && assigned.length >= (required ? Number(required[1]) : 1)) return shift;
+  const next = replacedId
+    ? assigned.map((item) => item.id === replacedId ? worker : item)
+    : [...assigned, worker];
+  return { ...shift, workerId: next[0].id, workerName: next[0].name, assignedWorkers: next };
+}
+
 export function getShiftStaffLabel(shift: RosterShift, compact = false) {
   const workers = getShiftAssignedWorkers(shift).filter((worker) => worker.name && worker.name !== "Unassigned");
   if (!workers.length) return "Staff not assigned";

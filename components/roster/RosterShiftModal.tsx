@@ -1,9 +1,9 @@
 "use client";
 
-import { CheckCircle2, FileCheck2, MapPin, Send, UserX, X } from "lucide-react";
+import { CheckCircle2, FileCheck2, MapPin, UserRoundPlus, UserX, X } from "lucide-react";
 import { RosterStatusBadge } from "@/components/roster/RosterStatusBadge";
 import { PrivateClientPhoto } from "@/components/participants/PrivateClientPhoto";
-import { getActualShiftHours, getRosterCoverageColour, getShiftAssignedWorkers, getShiftSignOffStatus, type RosterShift } from "@/lib/roster";
+import { canChangeRosterCover, getActualShiftHours, getRosterCoverageColour, getShiftAssignedWorkers, getShiftSignOffStatus, type RosterShift } from "@/lib/roster";
 import { cn } from "@/lib/utils";
 
 export function RosterShiftModal({
@@ -32,6 +32,7 @@ export function RosterShiftModal({
   const colour = getRosterCoverageColour(shift);
   const assignedWorkers = getShiftAssignedWorkers(shift);
   const signOffStatus = getShiftSignOffStatus(shift);
+  const canCover = canChangeRosterCover(shift);
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-ink/50 px-4 py-6" role="dialog" aria-modal="true" aria-labelledby="roster-shift-title">
@@ -104,12 +105,12 @@ export function RosterShiftModal({
                 Edit recurring shift
               </button>
             ) : null}
-            <button type="button" onClick={() => onRequestReplacement(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-4 text-sm font-semibold text-sky-900 hover:bg-sky-100">
-              <Send size={18} aria-hidden="true" />Find replacement
-            </button>
-            <button type="button" onClick={() => onMarkVacant(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-950 hover:bg-amber-100">
+            {canCover ? <button type="button" onClick={() => onRequestReplacement(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-4 text-sm font-semibold text-sky-900 hover:bg-sky-100">
+              <UserRoundPlus size={18} aria-hidden="true" />Assign cover
+            </button> : null}
+            {canCover && assignedWorkers.filter((worker) => worker.id).length === 1 ? <button type="button" onClick={() => onMarkVacant(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-950 hover:bg-amber-100">
               <UserX size={18} aria-hidden="true" />Mark vacant
-            </button>
+            </button> : null}
             <button type="button" onClick={() => onCancelShift(shift.id)} className="inline-flex min-h-11 items-center gap-2 rounded-md border border-red-300 bg-red-50 px-4 text-sm font-semibold text-red-900 hover:bg-red-100">
               <X size={18} aria-hidden="true" />Cancel shift
             </button>
