@@ -15,6 +15,7 @@ import { getCurrentOrganisationId, getCurrentUserId, supabaseRequest, supabaseRp
 import type { StaffRecord } from "@/lib/staff-records";
 import { tenantStorageKey } from "@/lib/tenant-storage";
 import { readNdisPricingPages } from "@/lib/ndis-pricing-pages";
+import type { NdisRegistrationCheck, NdisRegistrationPricing } from "@/lib/ndis-registration-pricing";
 
 type CloudRow = Record<string, unknown>;
 let syncQueue = Promise.resolve();
@@ -66,12 +67,13 @@ export async function loadTenantNativeBillingRecords(clients: ClientRecord[], st
     supabaseRequest<CloudRow[]>("service_agreements", { query: "select=*&order=created_at.desc" }),
     supabaseRequest<CloudRow[]>("service_agreement_items", { query: "select=*&order=created_at.desc" }),
     supabaseRequest<CloudRow[]>("native_invoices", { query: "select=*&order=created_at.desc" }),
-    supabaseRequest<CloudRow[]>("native_invoice_lines", { query: "select=*&order=created_at.desc" })
+    supabaseRequest<CloudRow[]>("native_invoice_lines", { query: "select=*&order=created_at.desc" }),
+    supabaseRequest<CloudRow[]>("ndis_provider_registration_checks", { query: "select=registration_group,registration_status,effective_from,effective_to" })
   ]);
 
-  if (results.some((result) => result.error)) return getEmptyTenantBillingRecords();
+  if (results.slice(0, 9).some((result) => result.error)) return getEmptyTenantBillingRecords();
 
-  const [shiftRows, staffRows, noteRows, pricingRows, supportItemRows, agreementRows, agreementItemRows, invoiceRows, invoiceLineRows] = results.map((result) => result.data || []);
+  const [shiftRows, staffRows, noteRows, pricingRows, supportItemRows, agreementRows, agreementItemRows, invoiceRows, invoiceLineRows, registrationRows] = results.map((result) => result.data || []);
   const clientNames = new Map(clients.map((client) => [client.id, client.name]));
   const staffNames = new Map(staff.map((worker) => [worker.id, worker.name]));
   const shiftStaff = new Map<string, string[]>();
@@ -90,7 +92,12 @@ export async function loadTenantNativeBillingRecords(clients: ClientRecord[], st
     agreements: agreementRows.map((row) => toAgreement(row, clientNames)),
     agreementItems: agreementItemRows.map(toAgreementItem),
     invoices: invoiceRows.map((row) => toInvoice(row, clientNames)),
-    invoiceLines: invoiceLineRows.map(toInvoiceLine)
+    invoiceLines: invoiceLineRows.map(toInvoiceLine),
+    registrationChecks: registrationRows.flatMap((row) => {
+      const status = row.registration_status;
+      if (status !== "registered" && status !== "unregistered") return [];
+      return [{ registrationGroup: asString(row.registration_group), status, effectiveFrom: asString(row.effective_from), effectiveTo: asString(row.effective_to) } satisfies NdisRegistrationCheck];
+    })
   };
 
   window.sessionStorage.setItem(tenantStorageKey("empowernotes:native-billing-records"), JSON.stringify(records));
@@ -269,7 +276,8 @@ function toInvoiceLineCloudRow(line: NativeInvoiceLine, organisationId: string) 
     ndis_price_limit_used: line.ndisPriceLimitUsed, agreed_rate_used: line.agreedRateUsed,
     evidence_status: line.evidenceStatus, price_check_status: line.priceCheckStatus,
     approval_status: line.approvalStatus, exception_reason: line.exceptionReason || null,
-    note_reference: line.noteReference || null
+    note_reference: line.noteReference || null,
+    ndis_support_item_id: line.ndisSupportItemId || null
   };
 }
 
@@ -339,7 +347,10 @@ function toPricingVersion(row: CloudRow): NdisPricingVersion {
     reviewedAt: asString(row.reviewed_at) || undefined,
     activatedAt: asString(row.activated_at) || undefined,
     validationWarnings: Array.isArray(row.validation_warnings) ? row.validation_warnings.map(String) : [],
-    scope: row.organisation_id ? "organisation" : "platform"
+    scope: row.organisation_id ? "organisation" : "platform",
+    registrationPricingVerified: Boolean(!row.organisation_id && row.reviewed_at && row.activated_at
+      && typeof row.checksum === "string" && /^[a-f0-9]{64}$/.test(row.checksum)
+      && asRecord(row.import_summary).verifiedRegistrationCatalogueChecksum === row.checksum)
   };
 }
 
@@ -357,6 +368,7 @@ function toSupportItem(row: CloudRow): NdisSupportItem {
     stateOrRegion: asString(row.state_or_region) || undefined,
     remoteType: asString(row.remote_type) || undefined,
     priceLimit: asNullableNumber(row.price_limit),
+    registrationPricing: toRegistrationPricing(row.metadata),
     gstCode: asString(row.gst_code),
     effectiveFrom: asString(row.effective_from),
     effectiveTo: asString(row.effective_to)
@@ -447,6 +459,7 @@ function toInvoiceLine(row: CloudRow): NativeInvoiceLine {
     gstCode: asString(row.gst_code),
     pricingVersionId: asString(row.pricing_version_id),
     pricingVersionName: asString(row.pricing_version_name),
+    ndisSupportItemId: asString(row.ndis_support_item_id) || undefined,
     ndisPriceLimitUsed: asNullableNumber(row.ndis_price_limit_used),
     agreedRateUsed: asNumber(row.agreed_rate_used),
     evidenceStatus: asString(row.evidence_status) as NativeInvoiceLine["evidenceStatus"],
@@ -455,6 +468,16 @@ function toInvoiceLine(row: CloudRow): NativeInvoiceLine {
     exceptionReason: asString(row.exception_reason),
     noteReference: asString(row.note_reference)
   };
+}
+
+function asRecord(value: unknown): CloudRow {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as CloudRow : {};
+}
+
+function toRegistrationPricing(metadata: unknown): NdisRegistrationPricing | undefined {
+  const { kind, unregisteredLimit } = asRecord(asRecord(metadata).registrationPricing);
+  if (kind === "common") return { kind };
+  if (kind === "differentiated" && (unregisteredLimit === null || typeof unregisteredLimit === "number")) return { kind, unregisteredLimit };
 }
 
 function asString(value: unknown) {
@@ -472,3 +495,4 @@ function asNullableNumber(value: unknown) {
   const number = Number(normalised);
   return Number.isFinite(number) && number > 0 ? number : null;
 }
+

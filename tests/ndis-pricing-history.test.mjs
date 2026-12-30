@@ -44,7 +44,8 @@ async function billingFixture(initial = {}) {
   let stored = JSON.stringify({ shifts: [], pricingVersions: versions, supportItems: items, agreements: [], ...initial });
   return load("lib/native-billing.ts", {
     "@/lib/tenant-storage": { tenantStorageKey: (key) => key },
-    "@/lib/client-records": { getStoredClients: () => [] }
+    "@/lib/client-records": { getStoredClients: () => [] },
+    "@/lib/ndis-registration-pricing": await load("lib/ndis-registration-pricing.ts")
   }, { window: { sessionStorage: { getItem: () => stored, setItem: (_key, next) => { stored = next; } }, dispatchEvent() {} }, Event });
 }
 
@@ -113,14 +114,15 @@ test("the invoice period, service picker and preview share the service-local pri
   assert.match(workspace, /const deliveredServices = useMemo[\s\S]*?const date = getBillingServiceDate\(service\);[\s\S]*?date >= invoicePeriodStart[\s\S]*?date <= invoicePeriodEnd/);
   assert.match(workspace, /shiftDate: getBillingServiceDate\(service\)/);
   assert.match(workspace, /const uninvoicedDates[\s\S]*?\.map\(getBillingServiceDate\)/);
-  assert.match(workspace, /const serviceDate = getBillingServiceDate\(shift\);\s*const serviceLine = \{ shiftId, date: serviceDate/);
+  assert.match(workspace, /const serviceDate = getBillingServiceDate\(shift\);[\s\S]*?const serviceLine = \{ shiftId, date: serviceDate/);
 });
 
 test("the December worksheet format imports only real price columns and normalises hourly units", async () => {
   const parser = await load("lib/ndis-catalogue-parser.ts", { jszip: { default: JSZip }, "@xmldom/xmldom": { DOMParser } }, { Buffer });
   const { readOfficialNdisPrices } = await load("lib/ndis-pricing-monitor.ts", {
     "node:crypto": crypto, "@xmldom/xmldom": { DOMParser }, "@/lib/ndis-catalogue-parser": parser,
-    "@/lib/ndis-pricing-pages": {}
+    "@/lib/ndis-pricing-pages": {},
+    "@/lib/ndis-registration-pricing": await load("lib/ndis-registration-pricing.ts")
   }, { Buffer });
   const csv = Buffer.from([
     "Support Item Number,Support Item Name,Support Category Number,Support Category Name,Unit,Quote,Start date,End Date,National,Remote,Very Remote,Non-Face-to-Face Support Provision,Type",
@@ -133,3 +135,81 @@ test("the December worksheet format imports only real price columns and normalis
   assert.equal(items[0].state_or_region, "National");
   assert.equal(items[0].remote_type, "non_remote");
 });
+
+test("January parsing preserves registration columns, common prices and explicit N/A", async () => {
+  const parser = await load("lib/ndis-catalogue-parser.ts", { jszip: { default: JSZip }, "@xmldom/xmldom": { DOMParser } }, { Buffer });
+  const { readOfficialNdisPrices } = await load("lib/ndis-pricing-monitor.ts", {
+    "node:crypto": crypto, "@xmldom/xmldom": { DOMParser }, "@/lib/ndis-catalogue-parser": parser,
+    "@/lib/ndis-pricing-pages": {}, "@/lib/ndis-registration-pricing": await load("lib/ndis-registration-pricing.ts")
+  }, { Buffer });
+  const fixture = [
+    "Support Item Number,Support Item Name,Unit,National Registered,Remote Registered,Very Remote Registered,National Unregistered,Remote Unregistered,Very Remote Unregistered",
+    "04_102_0125_6_1,Community access public holiday,H,163.46,228.84,245.19,130.77,183.08,196.16",
+    "01_832_0138_1_1,SIL sleepover,E,311.79,436.51,467.69,N/A,N/A,N/A",
+    "01_019_0120_1_1,Yard maintenance,H,63.42,88.79,95.13,63.42,88.79,95.13"
+  ].join("\n");
+  const parse = (csv) => readOfficialNdisPrices(Buffer.from(csv), "draft-test.csv", "january", "2027-01-01");
+  const { items } = await parse(fixture);
+  assert.equal(items.length, 9);
+  assert.equal(items[0].metadata.registrationPricing.unregisteredLimit, 130.77);
+  assert.equal(items[1].metadata.registrationPricing.unregisteredLimit, 183.08);
+  assert.equal(items[2].metadata.registrationPricing.unregisteredLimit, 196.16);
+  assert.equal(items[3].metadata.registrationPricing.unregisteredLimit, null);
+  assert.equal(items[6].metadata.registrationPricing.kind, "common");
+  await assert.rejects(() => parse(fixture.replace("130.77", "")), /Unclear January/);
+  await assert.rejects(() => parse(fixture.replace("130.77", "170.00")), /Unclear January/);
+  await assert.rejects(() => parse(fixture.replace("Very Remote Unregistered", "Unverified Column")), /incomplete/);
+  await assert.rejects(() => parse("Support Item Number,Support Item Name,Unit,National\n04_102_0125_6_1,Community access,H,163.46"), /separate registered and unregistered/);
+});
+
+test("January requires the verified shared catalogue and matching registration evidence, without falling back", async () => {
+  const { getNdisItemsForServiceDate } = await billingFixture();
+  const jan = { id: "jan", status: "active", effectiveFrom: "2027-01-01", scope: "platform", registrationPricingVerified: true };
+  const code = "04_102_0125_6_1";
+  const differentiated = { id: "jan-item", pricingVersionId: "jan", supportItemNumber: code, remoteType: "non_remote",
+    claimType: "", priceLimit: 163.46, registrationPricing: { kind: "differentiated", unregisteredLimit: 130.77 } };
+  const evidence = { registrationGroup: "0125", status: "unregistered", effectiveFrom: "2027-01-01", effectiveTo: "2027-01-15" };
+  const quote = (checks, vs = [jan], item = differentiated, date = "2027-01-01") =>
+    getNdisItemsForServiceDate(date, [...items, item], [...versions, ...vs], checks)[0]?.priceLimit ?? null;
+  assert.equal(quote([evidence], []), null);
+  assert.equal(quote([evidence], [{ ...jan, registrationPricingVerified: false }]), null);
+  assert.equal(quote([evidence], [{ ...jan, scope: "organisation" }]), null);
+  assert.equal(quote([evidence], [{ ...jan, status: "draft" }]), null);
+  assert.equal(quote([]), null);
+  assert.equal(quote([{ ...evidence, registrationGroup: "0138" }]), null);
+  assert.equal(quote([evidence, { ...evidence, status: "registered" }]), null);
+  assert.equal(quote([evidence], [jan], differentiated, "2027-01-16"), null);
+  assert.equal(quote([evidence]), 130.77);
+  assert.equal(quote([{ ...evidence, status: "registered" }]), 163.46);
+  assert.equal(quote([evidence], [jan], { ...differentiated, registrationPricing: { kind: "differentiated", unregisteredLimit: null } }), null);
+  assert.equal(quote([], [jan], { ...differentiated, registrationPricing: { kind: "common" } }), 163.46);
+});
+
+test("January draft cannot bypass registration pricing with manual rates and leaves earlier saved rows untouched", async () => {
+  const jan = { id: "jan", status: "active", effectiveFrom: "2027-01-01", scope: "platform", registrationPricingVerified: true };
+  const price = { id: "eligible-item", pricingVersionId: jan.id, supportItemNumber: "04_102_0125_6_1", claimType: "", unitType: "hour",
+    priceLimit: 163.46, registrationPricing: { kind: "differentiated", unregisteredLimit: 130.77 } };
+  const earlier = { id: "existing", totalAmount: 244.86, status: "paid" };
+  const agreement = { id: "agreement", invoiceRecipientType: "plan_managed", startDate: "2026-12-01", endDate: "2027-01-31" };
+  const fixture = {
+    shifts: [{ id: "new-shift", startTime: "2026-12-31T13:00:00Z", endTime: "2026-12-31T15:00:00Z", timezone: "Australia/Sydney",
+      status: "completed", noteRecordId: "evidence", serviceAgreementId: agreement.id, participantId: "participant", participantName: "Synthetic" }],
+    agreements: [agreement], invoices: [earlier], supportItems: [price], pricingVersions: [jan]
+  };
+  const selection = { shiftId: "new-shift", supportItemId: price.id, rateSource: "ndis_catalogue", approved: true };
+  const unverified = await billingFixture(fixture);
+  assert.match(unverified.createInvoiceFromServices([selection], [], undefined, true).error, /provider's registration/);
+  const billing = await billingFixture({ ...fixture, registrationChecks: [
+    { registrationGroup: "0125", status: "unregistered", effectiveFrom: "2027-01-01", effectiveTo: "2027-01-02" }
+  ] });
+  const create = (override) => billing.createInvoiceFromServices([{ ...selection, ...override }], [{ id: "evidence" }], undefined, true);
+  assert.match(create({ rateSource: "manual", manualRate: 163.46 }).error, /above the verified/);
+  assert.match(create({ includeTravel: true }).error, /January travel/);
+  const result = create({});
+  assert.equal(result.error, "");
+  assert.equal(result.invoice.totalAmount, 261.54);
+  assert.equal(result.lines[0].ndisSupportItemId, price.id);
+  assert.equal(result.lines[0].serviceDate, "2027-01-01");
+  assert.equal(JSON.stringify(billing.getNativeBillingRecords().invoices.find((invoice) => invoice.id === "existing")), JSON.stringify(earlier));
+});
+

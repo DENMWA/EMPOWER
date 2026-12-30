@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { DOMParser } from "@xmldom/xmldom";
 import { parseNdisCatalogueRows } from "@/lib/ndis-catalogue-parser";
 import { readNdisPricingPages } from "@/lib/ndis-pricing-pages";
+import { NDIS_REGISTRATION_PRICING_START } from "@/lib/ndis-registration-pricing";
 
 const OFFICIAL_PAGE = "https://www.ndis.gov.au/providers/pricing-and-payments/pricing/what-support-catalogue";
 const CURRENT_CATALOGUE_FALLBACK = "https://www.ndis.gov.au/media/8038/download?attachment";
@@ -254,6 +255,18 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
   const quote = column("quote", "quote required", "quotable");
   const itemType = column("type", "support item type");
   const timeBand = column("time band");
+  const splitColumns = ["national", "remote", "very remote"].map((band) => ({
+    band, registered: column(`${band} registered`, `registered ${band}`),
+    unregistered: column(`${band} unregistered`, `unregistered ${band}`)
+  }));
+  const hasSplitHeaders = headers.some((label) => /\b(?:unregistered|registered)\b/.test(label) && /\b(?:national|remote|price|maximum)\b/.test(label));
+  const useRegistrationPricing = effectiveFrom >= NDIS_REGISTRATION_PRICING_START;
+  if (hasSplitHeaders && (!useRegistrationPricing || splitColumns.some(({ registered, unregistered }) => registered < 0 || unregistered < 0))) {
+    throw new Error("The catalogue provider registration rates are incomplete or use an unverified format.");
+  }
+  if (useRegistrationPricing && !hasSplitHeaders) {
+    throw new Error("January pricing requires the official catalogue with separate registered and unregistered price columns.");
+  }
   const priceColumns = headers.flatMap((label, index) => {
     if (!/\b(?:price limit|maximum price|national|remote|nsw|vic|qld|wa|sa|tas|act|nt)\b/.test(label)
       || /\b(?:unregistered|registered|description|notes|type)\b/.test(label)) return [];
@@ -262,11 +275,14 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
     const remoteType = /\bvery remote\b/.test(label) ? "very_remote" : /\bremote\b/.test(label) && !/\bnon remote\b/.test(label) ? "remote" : "non_remote";
     return [{ index, label, region, remoteType }];
   });
-  if (code < 0 || name < 0 || unit < 0 || !priceColumns.length) throw new Error("The official catalogue format changed and needs developer review.");
-  if (headers.some((label) => /\b(?:unregistered|registered)\b/.test(label) && /\b(?:national|remote|price|maximum)\b/.test(label))) {
-    throw new Error("The catalogue distinguishes provider registration rates. Review the format before importing.");
-  }
+  if (code < 0 || name < 0 || unit < 0 || (!priceColumns.length && !hasSplitHeaders)) throw new Error("The official catalogue format changed and needs developer review.");
   const cell = (row: string[], index: number) => (row[index] || "").trim();
+  function readLimit(value: string) {
+    const text = value.replace(/[$,\s]/g, "");
+    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
+    const price = Number(text);
+    return Number.isFinite(price) && price > 0 ? price : null;
+  }
   const items = rows.slice(1).flatMap((row) => {
     if (!cell(row, code) || !cell(row, name) || /^(y|yes|true)$/i.test(cell(row, quote)) || /quotable/i.test(cell(row, itemType))) return [];
     const rowStart = catalogueDate(cell(row, start));
@@ -275,19 +291,44 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
     if (rowEnd && rowEnd < effectiveStart) return [];
     const unitCode = cell(row, unit);
     const units: Record<string, string> = { H: "hour", E: "each", D: "day", WK: "week", MON: "month", YR: "year" };
-    return priceColumns.flatMap((column) => {
-      const price = Number(cell(row, column.index).replace(/[$,\s]/g, ""));
-      if (!Number.isFinite(price) || price <= 0) return [];
-      return [{
+    const makeItem = (column: { region: string | null; remoteType: string; label: string }, price: number, registrationPricing?: Record<string, unknown>) => ({
         id: randomUUID(), pricing_version_id: versionId, support_item_number: cell(row, code), support_item_name: cell(row, name),
         support_category: cell(row, category) || null, registration_group: cell(row, registration) || null, unit_type: units[unitCode] || unitCode || "each",
         time_band: cell(row, timeBand) || null, state_or_region: column.region, remote_type: column.remoteType,
         price_limit: Math.round(price * 100) / 100, gst_code: "GST-free", effective_from: effectiveStart, effective_to: rowEnd,
-        metadata: { source: "official-ndis-monitor", sourcePriceColumn: column.label }
-      }];
+        metadata: { source: "official-ndis-monitor", sourcePriceColumn: column.label, ...(registrationPricing ? { registrationPricing } : {}) }
+    });
+    if (useRegistrationPricing) {
+      return splitColumns.flatMap(({ band, registered, unregistered }) => {
+        const high = cell(row, registered);
+        const low = cell(row, unregistered);
+        const shared = priceColumns.filter((column) => column.label === band || column.label === `${band} price limit`)
+          .map((column) => readLimit(cell(row, column.index))).filter((rate) => rate !== null);
+        const column = { region: band === "national" ? "National" : null, remoteType: band === "national" ? "non_remote" : band.replace(" ", "_"), label: headers[registered] };
+        if (!high && !low && shared.length === 1) return [makeItem(column, shared[0], { kind: "common" })];
+        if (!high && !low) return [];
+        if (/^n\/?a$/i.test(high) && /^n\/?a$/i.test(low)) return [];
+        const registeredLimit = readLimit(high);
+        const unregisteredLimit = readLimit(low);
+        if (registeredLimit === null || (unregisteredLimit === null && !/^n\/?a$/i.test(low))
+          || (unregisteredLimit !== null && unregisteredLimit > registeredLimit) || shared.some((rate) => rate !== registeredLimit)) {
+          throw new Error(`Unclear January registration rates for ${cell(row, code)} (${band}). Review the official source.`);
+        }
+        return [makeItem(column, registeredLimit, unregisteredLimit === registeredLimit
+          ? { kind: "common" } : { kind: "differentiated", unregisteredLimit })];
+      });
+    }
+    return priceColumns.flatMap((column) => {
+      const price = Number(cell(row, column.index).replace(/[$,\s]/g, ""));
+      if (!Number.isFinite(price) || price <= 0) return [];
+      return [makeItem(column, price)];
     });
   });
   if (!items.length) throw new Error("No positive support prices were found in the official catalogue.");
+  if (useRegistrationPricing) {
+    const keys = items.map((item) => `${item.support_item_number}|${item.remote_type}`);
+    if (new Set(keys).size !== keys.length) throw new Error("January catalogue contains ambiguous duplicate support prices.");
+  }
   return { items, sourceRows: rows.length - 1 };
 }
 
@@ -297,3 +338,4 @@ function catalogueDate(value: string) {
   if (!isEffectiveDate(date)) throw new Error("A catalogue item has an unrecognised date. Review the file before importing.");
   return date;
 }
+
