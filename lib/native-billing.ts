@@ -3,6 +3,7 @@ import type { RetainedRecord } from "@/lib/retained-records";
 import type { StaffRecord } from "@/lib/staff-records";
 import type { RosterShift } from "@/lib/roster";
 import { tenantStorageKey } from "@/lib/tenant-storage";
+import { NDIS_REGISTRATION_PRICING_START, resolveNdisRegistrationLimit, type NdisRegistrationCheck, type NdisRegistrationPricing } from "@/lib/ndis-registration-pricing";
 
 export type ShiftStatus = "draft" | "scheduled" | "completed" | "cancelled" | "no_show" | "missed" | "archived";
 export type PricingVersionStatus = "draft" | "active" | "superseded" | "archived" | "failed";
@@ -69,6 +70,7 @@ export type NdisPricingVersion = {
   activatedAt?: string;
   validationWarnings: string[];
   scope?: "platform" | "organisation";
+  registrationPricingVerified?: boolean;
 };
 
 export type NdisSupportItem = {
@@ -84,6 +86,8 @@ export type NdisSupportItem = {
   stateOrRegion?: string;
   remoteType?: string;
   priceLimit: number | null;
+  registrationPricing?: NdisRegistrationPricing;
+  appliedRegistration?: "unregistered";
   gstCode: string;
   effectiveFrom: string;
   effectiveTo: string;
@@ -164,6 +168,7 @@ export type NativeInvoiceLine = {
   gstCode: string;
   pricingVersionId: string;
   pricingVersionName: string;
+  ndisSupportItemId?: string;
   ndisPriceLimitUsed: number | null;
   agreedRateUsed: number;
   evidenceStatus: EvidenceStatus;
@@ -181,6 +186,7 @@ export type NativeBillingRecords = {
   agreementItems: ServiceAgreementItem[];
   invoices: NativeInvoice[];
   invoiceLines: NativeInvoiceLine[];
+  registrationChecks?: NdisRegistrationCheck[];
 };
 
 const storageKey = "empowernotes:native-billing-records";
@@ -209,6 +215,16 @@ export function saveNativeBillingRecords(records: NativeBillingRecords) {
 function saveNativeBillingRecordsLocally(records: NativeBillingRecords) {
   window.sessionStorage.setItem(tenantStorageKey(storageKey), JSON.stringify(records));
   window.dispatchEvent(new Event(nativeBillingUpdatedEvent));
+}
+
+export function discardUnsavedNativeInvoice(invoiceId: string) {
+  const records = getNativeBillingRecords();
+  if (!records.invoices.some((invoice) => invoice.id === invoiceId)) return;
+  saveNativeBillingRecordsLocally({
+    ...records,
+    invoices: records.invoices.filter((invoice) => invoice.id !== invoiceId),
+    invoiceLines: records.invoiceLines.filter((line) => line.invoiceId !== invoiceId)
+  });
 }
 
 export function waitForNativeBillingSave() {
@@ -580,9 +596,6 @@ export function createInvoiceFromServices(
   if (selected.some(({ shift }) => !shift)) return { invoice: null, lines: [], error: "One or more completed services could not be found." };
   if (selected.some(({ selection, agreementItem }) => selection.rateSource === "service_agreement" && !agreementItem)) return { invoice: null, lines: [], error: "Choose an active service agreement rate for every agreement-priced service." };
   if (selected.some(({ supportItem }) => !supportItem)) return { invoice: null, lines: [], error: "Confirm the applicable NDIS support item code for every service." };
-  if (selected.some(({ shift, supportItem }) => !getNdisItemsForServiceDate(getBillingServiceDate(shift!), records.supportItems, records.pricingVersions).some((item) => item.id === supportItem?.id))) {
-    return { invoice: null, lines: [], error: "Review the NDIS support item and rate for the service date before generating the invoice." };
-  }
   if (selected.some(({ selection }) => selection.rateSource === "manual" && (!selection.manualRate || selection.manualRate <= 0))) return { invoice: null, lines: [], error: "Enter a valid manual rate for every manually priced service." };
 
   const shifts = selected.map(({ shift }) => shift as SupportShift);
@@ -590,6 +603,20 @@ export function createInvoiceFromServices(
   if (shifts.some((shift) => shift.participantId !== participantId)) return { invoice: null, lines: [], error: "An invoice can only contain services for one participant." };
   const agreement = records.agreements.find((item) => item.id === shifts[0].serviceAgreementId);
   if (!agreement || shifts.some((shift) => shift.serviceAgreementId !== agreement.id)) return { invoice: null, lines: [], error: "Selected services must use the same active service agreement." };
+  const applicableItems = new Map<string, NdisSupportItem>();
+  for (const { shift, supportItem, selection, agreementItem, includeTravel } of selected) {
+    const date = getBillingServiceDate(shift!);
+    const applicable = getNdisItemsForServiceDate(date, records.supportItems, records.pricingVersions, records.registrationChecks)
+      .find((item) => item.id === supportItem?.id);
+    if (!applicable) return { invoice: null, lines: [], error: getNdisPricingBlockReason(date, records.pricingVersions) };
+    if (date >= NDIS_REGISTRATION_PRICING_START) {
+      if (includeTravel) return { invoice: null, lines: [], error: "January travel needs its own verified NDIS support item and rate. Remove travel from this draft." };
+      const otherRate = selection.rateSource === "manual" ? selection.manualRate : agreementItem?.agreedRate;
+      const issue = getJanuaryInvoiceRateIssue(date, agreement, applicable, otherRate);
+      if (issue) return { invoice: null, lines: [], error: issue };
+    }
+    applicableItems.set(selection.shiftId, applicable);
+  }
   for (const shift of shifts) {
     const expectedStaff = getExpectedStaffCount(shift.staffingRatio);
     const assignedStaff = Math.max(1, shift.assignedStaffCount || 1);
@@ -617,9 +644,10 @@ export function createInvoiceFromServices(
   }
 
   const invoiceId = createId("invoice");
-  const lines = selected.map(({ shift: possibleShift, agreementItem, supportItem, selection }) => {
+  const lines = selected.map(({ shift: possibleShift, agreementItem, selection }) => {
     const shift = possibleShift as SupportShift;
     const serviceDate = getBillingServiceDate(shift);
+    const supportItem = applicableItems.get(shift.id)!;
     const supportItemNumber = supportItem!.supportItemNumber;
     const supportItemName = supportItem!.supportItemName;
     const unitType = selection.rateSource === "service_agreement" ? agreementItem!.unitType : selection.rateSource === "manual" ? selection.manualUnitType || supportItem!.unitType : supportItem!.unitType;
@@ -661,6 +689,7 @@ export function createInvoiceFromServices(
       gstCode: "GST-free",
       pricingVersionId,
       pricingVersionName: pricingVersion?.versionName || "NDIS catalogue",
+      ...(serviceDate >= NDIS_REGISTRATION_PRICING_START ? { ndisSupportItemId: supportItem.id } : {}),
       ndisPriceLimitUsed: priceLimit,
       agreedRateUsed: rate,
       evidenceStatus,
@@ -823,10 +852,41 @@ export function getBillingServiceDate(shift: Pick<SupportShift, "startTime" | "t
   }
 }
 
-export function getNdisItemsForServiceDate(serviceDate: string, items: NdisSupportItem[], versions: NdisPricingVersion[]) {
+function isVerifiedJanuaryVersion(version: NdisPricingVersion) {
+  return version.scope === "platform" && version.effectiveFrom >= NDIS_REGISTRATION_PRICING_START && version.registrationPricingVerified === true;
+}
+
+export function getNdisPricingBlockReason(serviceDate: string, versions: NdisPricingVersion[]) {
+  if (serviceDate >= NDIS_REGISTRATION_PRICING_START) {
+    if (!versions.some((v) => isVerifiedJanuaryVersion(v) && (v.status === "active" || v.status === "superseded")
+      && v.effectiveFrom <= serviceDate && (!v.effectiveTo || v.effectiveTo >= serviceDate))) {
+      return "Pricing blocked: no verified NDIS catalogue covers this service date.";
+    }
+    return "Pricing blocked: verify the provider's registration for this support group and service date, or choose an eligible support item.";
+  }
+  return "Review the NDIS support item and rate for the service date before generating the invoice.";
+}
+
+export function getJanuaryInvoiceRateIssue(date: string, agreement: ServiceAgreement | undefined, item: NdisSupportItem, rate?: number) {
+  if (date < NDIS_REGISTRATION_PRICING_START) return "";
+  if (!agreement || !["plan_managed", "agency_managed", "self_managed"].includes(agreement.invoiceRecipientType)) {
+    return "Confirm how the participant's NDIS funding is managed before pricing this service.";
+  }
+  if (agreement.invoiceRecipientType === "agency_managed" && item.appliedRegistration === "unregistered") {
+    return "An unregistered rate cannot be used for this NDIA-managed service.";
+  }
+  if (rate !== undefined && agreement.invoiceRecipientType !== "self_managed" && item.priceLimit !== null && rate > item.priceLimit) {
+    return "The selected rate is above the verified NDIS price limit.";
+  }
+  return "";
+}
+
+export function getNdisItemsForServiceDate(serviceDate: string, items: NdisSupportItem[], versions: NdisPricingVersion[], checks: NdisRegistrationCheck[] = []) {
   if (!serviceDate) return [];
+  const januaryRules = serviceDate >= NDIS_REGISTRATION_PRICING_START;
   const eligible = versions.filter((version) =>
     (version.status === "active" || version.status === "superseded")
+    && (!januaryRules || isVerifiedJanuaryVersion(version))
     && (!version.effectiveFrom || version.effectiveFrom <= serviceDate)
     && (!version.effectiveTo || serviceDate <= version.effectiveTo)
   ).sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom)
@@ -840,22 +900,24 @@ export function getNdisItemsForServiceDate(serviceDate: string, items: NdisSuppo
   }
   const seen = new Set<string>();
   return eligible.filter((version) => newestPerScope.get(version.scope || "organisation") === version).flatMap((version) =>
-    items.filter((item) => {
+    items.flatMap((item) => {
       if (item.pricingVersionId !== version.id || item.priceLimit === null || !Number.isFinite(item.priceLimit) || item.priceLimit <= 0
-        || (item.effectiveFrom && item.effectiveFrom > serviceDate) || (item.effectiveTo && serviceDate > item.effectiveTo)) return false;
+        || (item.effectiveFrom && item.effectiveFrom > serviceDate) || (item.effectiveTo && serviceDate > item.effectiveTo)) return [];
+      const limit = januaryRules ? resolveNdisRegistrationLimit(serviceDate, item.supportItemNumber, item.priceLimit, item.registrationPricing, checks) : item.priceLimit;
+      if (limit === null) return [];
     const key = [item.supportItemNumber, item.stateOrRegion || (item.remoteType && item.remoteType !== "non_remote" ? "" : "national"), item.remoteType || "non_remote", item.claimType]
         .map((part) => part.trim().toLowerCase()).join("|");
-      if (seen.has(key)) return false;
+      if (seen.has(key)) return [];
       seen.add(key);
-      return true;
+      return [{ ...item, priceLimit: limit, appliedRegistration: limit < item.priceLimit ? "unregistered" as const : undefined }];
     })
   );
 }
 
-export function matchNdisSupportItems(shift: Pick<SupportShift, "supportType" | "title" | "startTime" | "timezone">, items: NdisSupportItem[], versions: NdisPricingVersion[]) {
+export function matchNdisSupportItems(shift: Pick<SupportShift, "supportType" | "title" | "startTime" | "timezone">, items: NdisSupportItem[], versions: NdisPricingVersion[], checks?: NdisRegistrationCheck[]) {
   const serviceTokens = tokenise(expandNdisServiceTerms(`${shift.supportType} ${shift.title}`));
   const expectedTimeBand = inferNdisTimeBand(shift.startTime);
-  return getNdisItemsForServiceDate(getBillingServiceDate(shift), items, versions)
+  return getNdisItemsForServiceDate(getBillingServiceDate(shift), items, versions, checks)
     .map((item) => {
       const itemTokens = tokenise(`${item.supportItemName} ${item.supportCategory} ${item.registrationGroup} ${item.timeBand || ""} ${item.claimType}`);
       const overlap = serviceTokens.filter((token) => itemTokens.includes(token)).length;
@@ -1005,3 +1067,4 @@ function getExpectedStaffCount(ratio?: string) {
 function createId(prefix: string) {
   return globalThis.crypto?.randomUUID?.() || `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
+
