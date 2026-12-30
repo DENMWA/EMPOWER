@@ -1143,7 +1143,7 @@ test("invoice pricing requires an explicit exact-price authorisation", async () 
   assert.match(workspace, /Selected price/);
   assert.match(workspace, /selectedLineTotal/);
   assert.match(workspace, /`I authorise \$\{selectedSourceLabel\.toLowerCase\(\)\} pricing at \$\{formatMoney\(selectedLineTotal\)\}`/);
-  assert.match(workspace, /price unavailable - authorization blocked/);
+  assert.match(workspace, /disabled=\{ratioMismatch \|\| !selectedNdisItem \|\| !hasValidSelectedRate/);
   assert.match(workspace, /!hasValidSelectedRate/);
   assert.doesNotMatch(workspace, /pricing at \$\{selectedLineTotal\.toFixed/);
   assert.match(workspace, /source === "service_agreement" && !availableAgreementItems\.length/);
@@ -1186,7 +1186,7 @@ test("client-first invoicing auto-selects eligible services without weakening ev
   const workspace = await source("components/billing/NativeBillingWorkspace.tsx");
   assert.match(workspace, /Eligible, uninvoiced services are selected automatically/);
   assert.match(workspace, /autoSelectionKey/);
-  assert.match(workspace, /getInvoiceEligibility\(service\.startTime\.slice\(0, 10\), agreement, selectedClient, service\.startTime\)\.allowed/);
+  assert.match(workspace, /getInvoiceEligibility\(getBillingServiceDate\(service\), agreement, selectedClient, service\.startTime\)\.allowed/);
   assert.match(workspace, /line\.shiftId === service\.id && line\.approvalStatus !== "needs_correction"/);
   assert.match(workspace, /Evidence linked/);
   assert.match(workspace, /Choose a parsed Document Vault agreement/);
@@ -1214,13 +1214,13 @@ test("service agreement updates preserve dates and relink eligible uninvoiced se
   assert.match(workspace, /updateServiceAgreement\(selectedAgreement\.id, agreementInput\)/);
   assert.match(billing, /export function updateServiceAgreement/);
   assert.match(billing, /!invoicedShiftIds\.has\(shift\.id\)/);
-  assert.match(billing, /isServiceDateInsideAgreement\(shift\.startTime\.slice\(0, 10\), agreement\)/);
+  assert.match(billing, /isServiceDateInsideAgreement\(getBillingServiceDate\(shift\), agreement\)/);
   assert.match(billing, /existing\.serviceAgreementId !== agreement\.id/);
 });
 
 test("invoice workspace renders durable completed services with delivered hours", async () => {
   const workspace = await source("components/billing/NativeBillingWorkspace.tsx");
-  assert.match(workspace, /const deliveredServices = selectedClient \? records\.shifts\.filter/);
+  assert.match(workspace, /const deliveredServices = useMemo\(\(\) => selectedClient \? records\.shifts\.filter/);
   assert.match(workspace, /service\.status === "completed"/);
   assert.match(workspace, /const deliveredHours = deliveredServices\.reduce/);
   assert.match(workspace, /Services rendered/);
@@ -1235,7 +1235,7 @@ test("linked services can select any active NDIS service price", async () => {
   assert.match(workspace, /getActiveNdisItemsForService/);
   assert.match(workspace, /filterNdisItems/);
   assert.match(workspace, /item\.priceLimit !== null/);
-  assert.match(workspace, /agreementRate\?\.supportItemId \|\| rateDraft\.ndisSupportItemId/);
+  assert.match(workspace, /findAgreementServiceItem\(agreementRate, activeNdisItems, records\)/);
   assert.doesNotMatch(workspace.slice(workspace.indexOf("NDIS support item code"), workspace.indexOf("NDIS advised rate")), /ndisMatches\.map/);
 });
 
@@ -1269,7 +1269,7 @@ test("invoice workspace preserves cloud pricing and exposes explicit generation 
   assert.match(workspace, /Generate invoice/);
   assert.match(workspace, /Download PDF/);
   assert.match(workspace, /Download CSV/);
-  assert.match(workspace, /rateDraft\.ndisSupportItemId\)\?\.unitType/);
+  assert.match(workspace, /selectedNdisItem\?\.unitType/);
 });
 
 test("delivered supports preselect a defensible NDIS code while retaining pricing choice", async () => {
@@ -1297,7 +1297,7 @@ test("NDIS pricing never presents missing catalogue values as zero-dollar rates"
     source("app/api/billing/import-ndis-catalogue/route.ts")
   ]);
   assert.match(cloud, /Number\.isFinite\(number\) && number > 0 \? number : null/);
-  assert.match(billing, /typeof item\.priceLimit === "number" && item\.priceLimit > 0/);
+  assert.match(billing, /item\.priceLimit === null \|\| !Number\.isFinite\(item\.priceLimit\) \|\| item\.priceLimit <= 0/);
   assert.match(workspace, /formatPositiveRate/);
   assert.match(workspace, /No active priced NDIS catalogue/);
   assert.match(route, /price_limit=gt\.0/);
@@ -1357,7 +1357,8 @@ test("published NDIS pricing exposes common service fees from the live catalogue
     source("lib/ndis-pricing-monitor.ts"),
     source("components/platform/NdisPricingMonitorPanel.tsx")
   ]);
-  assert.match(monitor, /pricing_version_id=eq\.\$\{encodeURIComponent\(activeVersion\.id\)\}/);
+  assert.match(monitor, /readSupportItems\(config, activeVersion\.id\)/);
+  assert.match(monitor, /pricing_version_id=eq\.\$\{encodeURIComponent\(versionId\)\}/);
   assert.match(monitor, /price_limit=gt\.0/);
   assert.match(monitor, /selectCommonServiceFees/);
   assert.match(panel, /Common service fees/);

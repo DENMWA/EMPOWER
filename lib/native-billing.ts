@@ -38,6 +38,7 @@ export type SupportShift = {
   location: string;
   startTime: string;
   endTime: string;
+  timezone?: string;
   status: ShiftStatus;
   recurrenceRule: string;
   cancellationReason?: string;
@@ -316,7 +317,7 @@ export function updateServiceAgreement(
   const shifts = records.shifts.map((shift) =>
     shift.participantId === agreement.participantId
       && !invoicedShiftIds.has(shift.id)
-      && isServiceDateInsideAgreement(shift.startTime.slice(0, 10), agreement)
+      && isServiceDateInsideAgreement(getBillingServiceDate(shift), agreement)
       ? { ...shift, serviceAgreementId: agreement.id }
       : shift
   );
@@ -579,7 +580,9 @@ export function createInvoiceFromServices(
   if (selected.some(({ shift }) => !shift)) return { invoice: null, lines: [], error: "One or more completed services could not be found." };
   if (selected.some(({ selection, agreementItem }) => selection.rateSource === "service_agreement" && !agreementItem)) return { invoice: null, lines: [], error: "Choose an active service agreement rate for every agreement-priced service." };
   if (selected.some(({ supportItem }) => !supportItem)) return { invoice: null, lines: [], error: "Confirm the applicable NDIS support item code for every service." };
-  if (selected.some(({ selection, supportItem }) => selection.rateSource === "ndis_catalogue" && supportItem?.priceLimit === null)) return { invoice: null, lines: [], error: "The selected NDIS support item does not have an active price limit." };
+  if (selected.some(({ shift, supportItem }) => !getNdisItemsForServiceDate(getBillingServiceDate(shift!), records.supportItems, records.pricingVersions).some((item) => item.id === supportItem?.id))) {
+    return { invoice: null, lines: [], error: "Review the NDIS support item and rate for the service date before generating the invoice." };
+  }
   if (selected.some(({ selection }) => selection.rateSource === "manual" && (!selection.manualRate || selection.manualRate <= 0))) return { invoice: null, lines: [], error: "Enter a valid manual rate for every manually priced service." };
 
   const shifts = selected.map(({ shift }) => shift as SupportShift);
@@ -608,7 +611,7 @@ export function createInvoiceFromServices(
   }
 
   for (const shift of shifts) {
-    const serviceDate = formatDateOnly(new Date(shift.startTime));
+    const serviceDate = getBillingServiceDate(shift);
     const eligibility = getInvoiceEligibility(serviceDate, agreement, client, shift.startTime);
     if (!eligibility.allowed) return { invoice: null, lines: [], error: eligibility.reason };
   }
@@ -616,7 +619,7 @@ export function createInvoiceFromServices(
   const invoiceId = createId("invoice");
   const lines = selected.map(({ shift: possibleShift, agreementItem, supportItem, selection }) => {
     const shift = possibleShift as SupportShift;
-    const serviceDate = formatDateOnly(new Date(shift.startTime));
+    const serviceDate = getBillingServiceDate(shift);
     const supportItemNumber = supportItem!.supportItemNumber;
     const supportItemName = supportItem!.supportItemName;
     const unitType = selection.rateSource === "service_agreement" ? agreementItem!.unitType : selection.rateSource === "manual" ? selection.manualUnitType || supportItem!.unitType : supportItem!.unitType;
@@ -682,7 +685,7 @@ export function createInvoiceFromServices(
       serviceAgreementId: agreement.id,
       serviceAgreementItemId: agreementItem.id,
       participantId: shift.participantId,
-      serviceDate: formatDateOnly(new Date(shift.startTime)),
+      serviceDate: getBillingServiceDate(shift),
       serviceStartTime: formatTimeOnly(new Date(shift.startTime)),
       serviceEndTime: formatTimeOnly(new Date(shift.endTime)),
       supportItemNumber: shift.travelSupportItemNumber,
@@ -804,13 +807,55 @@ export function buildInvoiceCsv(invoice: NativeInvoice, lines: NativeInvoiceLine
   return [headers, ...rows].map((row) => row.map((cell) => `"${cell.replace(/"/g, "\"\"")}"`).join(",")).join("\n");
 }
 
-export function matchNdisSupportItems(shift: Pick<SupportShift, "supportType" | "title" | "startTime">, items: NdisSupportItem[], versions: NdisPricingVersion[]) {
-  const serviceDate = shift.startTime.slice(0, 10);
-  const activeVersionIds = new Set(versions.filter((version) => version.status === "active" && (!version.effectiveFrom || version.effectiveFrom <= serviceDate) && (!version.effectiveTo || version.effectiveTo >= serviceDate)).map((version) => version.id));
+export function getBillingServiceDate(shift: Pick<SupportShift, "startTime" | "timezone">) {
+  const { startTime, timezone } = shift;
+  if (!/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(startTime)) return "";
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(startTime)) return startTime.slice(0, 10);
+  const date = new Date(startTime);
+  if (!Number.isFinite(date.getTime())) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-AU", {
+      timeZone: timezone || "Australia/Sydney", year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(date);
+    return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type)?.value).join("-");
+  } catch {
+    return "";
+  }
+}
+
+export function getNdisItemsForServiceDate(serviceDate: string, items: NdisSupportItem[], versions: NdisPricingVersion[]) {
+  if (!serviceDate) return [];
+  const eligible = versions.filter((version) =>
+    (version.status === "active" || version.status === "superseded")
+    && (!version.effectiveFrom || version.effectiveFrom <= serviceDate)
+    && (!version.effectiveTo || serviceDate <= version.effectiveTo)
+  ).sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom)
+    || Number(right.scope === "organisation") - Number(left.scope === "organisation")
+    || (right.activatedAt || "").localeCompare(left.activatedAt || "")
+    || left.id.localeCompare(right.id));
+  const newestPerScope = new Map<string, NdisPricingVersion>();
+  for (const version of eligible) {
+    const scope = version.scope || "organisation";
+    if (!newestPerScope.has(scope)) newestPerScope.set(scope, version);
+  }
+  const seen = new Set<string>();
+  return eligible.filter((version) => newestPerScope.get(version.scope || "organisation") === version).flatMap((version) =>
+    items.filter((item) => {
+      if (item.pricingVersionId !== version.id || item.priceLimit === null || !Number.isFinite(item.priceLimit) || item.priceLimit <= 0
+        || (item.effectiveFrom && item.effectiveFrom > serviceDate) || (item.effectiveTo && serviceDate > item.effectiveTo)) return false;
+    const key = [item.supportItemNumber, item.stateOrRegion || (item.remoteType && item.remoteType !== "non_remote" ? "" : "national"), item.remoteType || "non_remote", item.claimType]
+        .map((part) => part.trim().toLowerCase()).join("|");
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+  );
+}
+
+export function matchNdisSupportItems(shift: Pick<SupportShift, "supportType" | "title" | "startTime" | "timezone">, items: NdisSupportItem[], versions: NdisPricingVersion[]) {
   const serviceTokens = tokenise(expandNdisServiceTerms(`${shift.supportType} ${shift.title}`));
   const expectedTimeBand = inferNdisTimeBand(shift.startTime);
-  return items
-    .filter((item) => activeVersionIds.has(item.pricingVersionId) && typeof item.priceLimit === "number" && item.priceLimit > 0 && (!item.effectiveFrom || item.effectiveFrom <= serviceDate) && (!item.effectiveTo || item.effectiveTo >= serviceDate))
+  return getNdisItemsForServiceDate(getBillingServiceDate(shift), items, versions)
     .map((item) => {
       const itemTokens = tokenise(`${item.supportItemName} ${item.supportCategory} ${item.registrationGroup} ${item.timeBand || ""} ${item.claimType}`);
       const overlap = serviceTokens.filter((token) => itemTokens.includes(token)).length;
@@ -821,8 +866,13 @@ export function matchNdisSupportItems(shift: Pick<SupportShift, "supportType" | 
       return { item, confidence: Math.round(Math.min(0.99, score) * 100) };
     })
     .filter((match) => match.confidence >= 20)
-    .sort((a, b) => b.confidence - a.confidence || a.item.supportItemNumber.localeCompare(b.item.supportItemNumber))
+    .sort((a, b) => b.confidence - a.confidence || a.item.supportItemNumber.localeCompare(b.item.supportItemNumber)
+      || Number(isNationalNonRemote(b.item)) - Number(isNationalNonRemote(a.item)))
     .slice(0, 5);
+}
+
+function isNationalNonRemote(item: NdisSupportItem) {
+  return (!item.stateOrRegion || item.stateOrRegion.toLowerCase() === "national") && (!item.remoteType || item.remoteType === "non_remote");
 }
 
 export function getBillableQuantity(shift: Pick<SupportShift, "startTime" | "endTime" | "assignedStaffCount">, unitType: string) {
@@ -898,13 +948,6 @@ function addDays(date: Date, days: number) {
   const next = new Date(date);
   next.setDate(next.getDate() + days);
   return next;
-}
-
-function formatDateOnly(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 function formatTimeOnly(date: Date) {
