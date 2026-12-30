@@ -1028,7 +1028,7 @@ test("participant invoices require an approved NDIS, agreement or manual rate", 
   assert.match(workspace, /new URLSearchParams\(window\.location\.search\)\.get\("clientId"\)/);
   assert.match(workspace, /getInvoicePreview/);
   assert.match(workspace, /Rate exceeds selected NDIS price limit - review required/);
-  assert.match(profiles, /\/admin\/billing\?clientId=/);
+  assert.match(profiles, /clientInvoicingHref\(client\.id\)/);
   assert.match(billing, /export function createInvoiceFromServices/);
   assert.match(billing, /An invoice can only contain services for one participant/);
   assert.match(billing, /agreementItemId/);
@@ -1180,8 +1180,8 @@ test("invoice actions respond clearly and expose CSV before and after generation
   assert.match(workspace, /await exportInvoicePdf\(result\.invoice, pdfWindow\)/);
   assert.match(workspace, /pdfWindow\.location\.replace\(downloadUrl\)/);
   assert.match(workspace, /PDF download started/);
-  assert.match(workspace, /createInvoiceFromServices\(selections, notes, selectedClient, true\)/);
-  assert.match(workspace, /saveNativeInvoiceBundleToCloud\(result\.invoice, result\.lines\)/);
+  assert.match(workspace, /createInvoiceFromServices\(selections, notes, selectedClient, true, invoiceNumber\)/);
+  assert.match(workspace, /saveNativeInvoiceBundleToCloud\(result\.invoice, result\.lines, entry \? clientContext\.organisationId : undefined\)/);
   assert.match(workspace, /async function markInvoicePaid\(invoice: NativeInvoice\)/);
   assert.match(workspace, /setSavingInvoicePaymentId\(invoice\.id\)/);
   assert.match(workspace, /markInvoicePaymentStatus\(invoice\.id, "paid"\)/);
