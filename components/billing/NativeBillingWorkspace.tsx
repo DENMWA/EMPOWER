@@ -14,8 +14,10 @@ import {
   createInvoiceFromServices,
   createServiceAgreement,
   getBudgetUsage,
+  getBillingServiceDate,
   getInvoiceEligibility,
   getBillableQuantity,
+  getNdisItemsForServiceDate,
   matchNdisSupportItems,
   getNativeBillingRecords,
   reconcileCompletedRosterServices,
@@ -119,12 +121,13 @@ export function NativeBillingWorkspace() {
   const clientInvoices = selectedClient ? records.invoices.filter((invoice) => invoice.participantId === selectedClient.id) : [];
   const clientInvoiceIds = new Set(clientInvoices.map((invoice) => invoice.id));
   const exceptionLines = records.invoiceLines.filter((line) => line.exceptionReason && clientInvoiceIds.has(line.invoiceId));
-  const deliveredServices = selectedClient ? records.shifts.filter((service) =>
-    service.participantId === selectedClient.id
+  const deliveredServices = useMemo(() => selectedClient ? records.shifts.filter((service) => {
+    const date = getBillingServiceDate(service);
+    return service.participantId === selectedClient.id
       && service.status === "completed"
-      && service.startTime.slice(0, 10) >= invoicePeriodStart
-      && service.startTime.slice(0, 10) <= invoicePeriodEnd
-  ).sort((left, right) => left.startTime.localeCompare(right.startTime)) : [];
+      && date >= invoicePeriodStart
+      && date <= invoicePeriodEnd;
+  }).sort((left, right) => left.startTime.localeCompare(right.startTime)) : [], [records.shifts, selectedClient, invoicePeriodStart, invoicePeriodEnd]);
   const deliveredHours = deliveredServices.reduce((total, service) => total + formatServiceHours(service.startTime, service.endTime), 0);
   const invoiceServiceRows: RosterShift[] = deliveredServices.map((service) => rosterServices.find((shift) => shift.id === service.rosterShiftId) || {
     id: service.rosterShiftId || service.id,
@@ -133,7 +136,7 @@ export function NativeBillingWorkspace() {
     workerId: service.staffId,
     workerName: service.staffName,
     supportType: service.supportType,
-    shiftDate: service.startTime.slice(0, 10),
+    shiftDate: getBillingServiceDate(service),
     startTime: formatServiceTime(service.startTime),
     endTime: formatServiceTime(service.endTime),
     location: service.location,
@@ -260,7 +263,8 @@ export function NativeBillingWorkspace() {
     const invoicedShiftIds = new Set(records.invoiceLines.filter((line) => line.approvalStatus !== "needs_correction").map((line) => line.shiftId));
     const uninvoicedDates = records.shifts
       .filter((service) => service.participantId === selectedClient.id && service.status === "completed" && !invoicedShiftIds.has(service.id))
-      .map((service) => service.startTime.slice(0, 10))
+      .map(getBillingServiceDate)
+      .filter(Boolean)
       .sort();
     const key = `${selectedClient.id}:${uninvoicedDates.join(",")}`;
     if (!uninvoicedDates.length || autoPeriodKey.current === key) return;
@@ -300,7 +304,7 @@ export function NativeBillingWorkspace() {
     deliveredServices.forEach((service) => {
       const alreadyInvoiced = records.invoiceLines.some((line) => line.shiftId === service.id && line.approvalStatus !== "needs_correction");
       const agreement = records.agreements.find((item) => item.id === service.serviceAgreementId) || selectedAgreement;
-      const eligible = agreement ? getInvoiceEligibility(service.startTime.slice(0, 10), agreement, selectedClient, service.startTime).allowed : false;
+      const eligible = agreement ? getInvoiceEligibility(getBillingServiceDate(service), agreement, selectedClient, service.startTime).allowed : false;
       if (!alreadyInvoiced && eligible) selected[service.id] = true;
     });
     setSelectedInvoiceServices(selected);
@@ -1018,12 +1022,12 @@ export function NativeBillingWorkspace() {
               const activeNdisItems = billingService ? getActiveNdisItemsForService(billingService, records) : [];
               const rateDraft = billingService ? serviceRateDrafts[billingService.id] || getSuggestedRateDraft(billingService, records) : getDefaultRateDraft();
               const agreementItem = rateDraft.source === "service_agreement" ? records.agreementItems.find((item) => item.id === rateDraft.itemId) : undefined;
-              const selectedNdisItem = records.supportItems.find((item) => item.id === rateDraft.ndisSupportItemId);
+              const selectedNdisItem = activeNdisItems.find((item) => item.id === rateDraft.ndisSupportItemId);
               const assignedStaffCount = billingService ? Math.max(1, billingService.assignedStaffCount || 1) : 1;
               const expectedStaffCount = billingService ? getRatioStaffCount(billingService.staffingRatio) : 0;
               const ratioMismatch = Boolean(expectedStaffCount && expectedStaffCount !== assignedStaffCount);
               const selectedUnit = rateDraft.source === "ndis_catalogue"
-                ? records.supportItems.find((item) => item.id === rateDraft.ndisSupportItemId)?.unitType
+                ? selectedNdisItem?.unitType
                 : rateDraft.source === "service_agreement" ? agreementItem?.unitType : rateDraft.manualUnit;
               const billableQuantity = billingService && selectedUnit ? getBillableQuantity(billingService, selectedUnit) : 0;
               const invoiced = Boolean(billingService && records.invoiceLines.some((line) => line.shiftId === billingService.id && line.approvalStatus !== "needs_correction"));
@@ -1084,7 +1088,8 @@ export function NativeBillingWorkspace() {
                             const agreementRate = source === "service_agreement"
                               ? availableAgreementItems.find((item) => item.supportItemId === rateDraft.ndisSupportItemId) || availableAgreementItems[0]
                               : undefined;
-                            setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...getDefaultRateDraft(), source, ndisSupportItemId: agreementRate?.supportItemId || rateDraft.ndisSupportItemId, itemId: source === "ndis_catalogue" ? rateDraft.ndisSupportItemId : agreementRate?.id || "" } }));
+                            const suggestedId = agreementRate ? findAgreementServiceItem(agreementRate, activeNdisItems, records)?.id || "" : selectedNdisItem?.id || "";
+                            setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...getDefaultRateDraft(), source, ndisSupportItemId: suggestedId, itemId: source === "ndis_catalogue" ? suggestedId : agreementRate?.id || "" } }));
                             if (source === "ndis_catalogue") void rankNdisPricing(billingService);
                           }} className={`min-h-10 rounded px-2 text-xs font-semibold sm:text-sm ${rateDraft.source === source ? 'bg-white text-ink shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-ink'}`}>{label}</button>
                         ))}
@@ -1092,15 +1097,15 @@ export function NativeBillingWorkspace() {
                       <label className="mt-3 grid gap-2 text-sm font-semibold text-slate-700">
                         NDIS support item code
                         <input type="search" value={pricingSearch} onChange={(event) => setServicePricingSearches((current) => ({ ...current, [billingService.id]: event.target.value }))} placeholder="Search code, service or category" className="min-h-11 rounded-md border border-slate-300 bg-white px-3 font-normal text-ink" />
-                        <select className="min-h-11 rounded-md border border-slate-300 bg-white px-3" value={rateDraft.ndisSupportItemId} onChange={(event) => setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...rateDraft, ndisSupportItemId: event.target.value, itemId: rateDraft.source === "ndis_catalogue" ? event.target.value : rateDraft.itemId, approved: false } }))}>
+                        <select className="min-h-11 rounded-md border border-slate-300 bg-white px-3" value={selectedNdisItem?.id || ""} onChange={(event) => setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...rateDraft, ndisSupportItemId: event.target.value, itemId: rateDraft.source === "ndis_catalogue" ? event.target.value : rateDraft.itemId, approved: false } }))}>
                           <option value="">Confirm the applicable NDIS code</option>
-                          {visibleNdisItems.map((item) => <option key={item.id} value={item.id}>{item.supportItemNumber} - {item.supportItemName} - {formatPositiveRate(item.priceLimit)} / {item.unitType}{ndisMatches.some((match) => match.item.id === item.id) ? " - suggested" : ""}</option>)}
+                          {visibleNdisItems.map((item) => <option key={item.id} value={item.id}>{item.supportItemNumber} - {item.supportItemName} - {formatPositiveRate(item.priceLimit)} / {item.unitType}{item.stateOrRegion ? ` - ${item.stateOrRegion}` : ""}{item.remoteType && item.remoteType !== "non_remote" ? ` - ${item.remoteType.replace(/_/g, " ")}` : ""}{ndisMatches.some((match) => match.item.id === item.id) ? " - suggested" : ""}</option>)}
                         </select>
-                        {selectedNdisItem ? <span className="font-normal text-teal-800">Suggested from {billingService.supportType}. Confirm before invoicing.</span> : null}
+                        {selectedNdisItem ? <span className="font-normal text-teal-800">{records.pricingVersions.find((version) => version.id === selectedNdisItem.pricingVersionId)?.versionName || "NDIS catalogue"} · Suggested from {billingService.supportType}. Confirm before invoicing.</span> : null}
                         {aiMatchingServices[billingService.id] ? <span className="font-normal text-slate-600" role="status">Checking the closest catalogue match...</span> : null}
                         {aiPricingMatches[billingService.id] ? <span className="font-normal text-teal-800"><strong>{aiPricingMatches[billingService.id].usedAi ? "AI-ranked suggestion" : "Rules-based suggestion"}</strong>{aiPricingMatches[billingService.id].confidence > 0 ? ` · ${Math.round(aiPricingMatches[billingService.id].confidence * 100)}% confidence` : ""}. {aiPricingMatches[billingService.id].reason} Human authorisation is required.</span> : null}
                         {!activeNdisItems.length ? <span className="font-normal text-amber-800">No active priced NDIS catalogue covers this service date. Import the official XLSX catalogue, review it, then activate it.</span> : null}
-                        {activeNdisItems.length && !visibleNdisItems.length ? <span className="font-normal text-amber-800">No active support items match this search.</span> : null}
+                        {activeNdisItems.length && !visibleNdisItems.length ? <span className="font-normal text-amber-800">No support items for this service date match this search.</span> : null}
                       </label>
                       {rateAboveLimit ? <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">Rate exceeds selected NDIS price limit - review required.</p> : null}
                       <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -1118,7 +1123,8 @@ export function NativeBillingWorkspace() {
                           Agreed support code and rate
                           <select className="min-h-11 rounded-md border border-slate-300 bg-white px-3" value={rateDraft.itemId} onChange={(event) => {
                             const agreementRate = availableAgreementItems.find((item) => item.id === event.target.value);
-                            setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...rateDraft, itemId: event.target.value, ndisSupportItemId: agreementRate?.supportItemId || rateDraft.ndisSupportItemId, approved: false } }));
+                            const ndisSupportItemId = agreementRate ? findAgreementServiceItem(agreementRate, activeNdisItems, records)?.id || "" : "";
+                            setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...rateDraft, itemId: event.target.value, ndisSupportItemId, approved: false } }));
                           }}>
                             <option value="">Select an agreed support</option>
                             {availableAgreementItems.map((item) => <option key={item.id} value={item.id}>{item.supportItemNumber} - ${item.agreedRate.toFixed(2)} / {item.unitType}</option>)}
@@ -1141,7 +1147,7 @@ export function NativeBillingWorkspace() {
                         <p className="mt-1 text-slate-700">{selectedSourceLabel} · {hasValidSelectedRate ? `${formatMoney(selectedRate)} / ${selectedUnit || "unit"}` : "Price unavailable"}</p>
                         <p className="mt-1 font-semibold text-ink">{hasValidSelectedRate && selectedLineTotal !== null ? `${billableQuantity || 0} × ${formatMoney(selectedRate)} = ${formatMoney(selectedLineTotal)}` : "Choose a valid priced NDIS item, agreement rate, or manual rate."}</p>
                       </div>
-                      <label className="mt-3 inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-ink"><input type="checkbox" disabled={ratioMismatch || !selectedNdisItem || !hasValidSelectedRate || (rateDraft.source === "service_agreement" && !agreementItem)} checked={!ratioMismatch && hasValidSelectedRate && rateDraft.approved} onChange={(event) => setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...rateDraft, approved: event.target.checked } }))} />{hasValidSelectedRate && selectedLineTotal !== null ? `I authorise ${selectedSourceLabel.toLowerCase()} pricing at ${formatMoney(selectedLineTotal)}` : `${selectedSourceLabel} price unavailable - authorization blocked`}</label>
+                      <label className="mt-3 inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-ink"><input type="checkbox" disabled={ratioMismatch || !selectedNdisItem || !hasValidSelectedRate || (rateDraft.source === "service_agreement" && !agreementItem)} checked={!ratioMismatch && Boolean(selectedNdisItem) && hasValidSelectedRate && rateDraft.approved} onChange={(event) => setServiceRateDrafts((current) => ({ ...current, [billingService.id]: { ...rateDraft, approved: event.target.checked } }))} />{selectedNdisItem && hasValidSelectedRate && selectedLineTotal !== null ? `I authorise ${selectedSourceLabel.toLowerCase()} pricing at ${formatMoney(selectedLineTotal)}` : "Confirm an NDIS code and rate for this service date"}</label>
                     </div>
                   ) : null}
                   {billingService && agreementItem?.allowTravel && agreementItem.allowKilometres ? (() => {
@@ -1306,16 +1312,18 @@ function getInvoicePreview(
     if (!shift) return [];
     const draft = drafts[shiftId] || getSuggestedRateDraft(shift, records);
     const agreementItem = draft.source === "service_agreement" ? records.agreementItems.find((item) => item.id === draft.itemId) : undefined;
-    const supportItem = records.supportItems.find((item) => item.id === draft.ndisSupportItemId);
+    const supportItem = getNdisItemsForServiceDate(getBillingServiceDate(shift), records.supportItems, records.pricingVersions)
+      .find((item) => item.id === draft.ndisSupportItemId);
     const code = supportItem?.supportItemNumber || "NDIS code required";
     const unit = draft.source === "service_agreement" ? agreementItem?.unitType : draft.source === "manual" ? draft.manualUnit : supportItem?.unitType;
     const rate = (draft.source === "service_agreement" ? agreementItem?.agreedRate : draft.source === "manual" ? Number(draft.manualRate || 0) : supportItem?.priceLimit) || 0;
     const quantity = unit ? getBillableQuantity(shift, unit) : 0;
     const ndisLimit = supportItem?.priceLimit ?? agreementItem?.ndisPriceLimit ?? null;
-    const review = !draft.approved || !code || !rate || (draft.source === "manual" && ndisLimit !== null && rate > ndisLimit);
-    const serviceLine = { shiftId, date: shift.startTime.slice(0, 10), startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code, quantity, unit, source: formatRateSource(draft.source), amount: Math.round(quantity * rate * 100) / 100, review };
+    const review = !draft.approved || !supportItem || !rate || (draft.source === "manual" && ndisLimit !== null && rate > ndisLimit);
+    const serviceDate = getBillingServiceDate(shift);
+    const serviceLine = { shiftId, date: serviceDate, startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code, quantity, unit, source: formatRateSource(draft.source), amount: Math.round(quantity * rate * 100) / 100, review };
     if (!includedTravel[shiftId] || !shift.travelKilometres || !shift.travelRatePerKilometre) return [serviceLine];
-    return [serviceLine, { shiftId: `${shiftId}-travel`, date: shift.startTime.slice(0, 10), startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code: shift.travelSupportItemNumber || "Travel", quantity: shift.travelKilometres, unit: "km", source: "Service Agreement Rate", amount: Math.round(shift.travelKilometres * shift.travelRatePerKilometre * 100) / 100, review: true }];
+    return [serviceLine, { shiftId: `${shiftId}-travel`, date: serviceDate, startTime: formatServiceTime(shift.startTime), endTime: formatServiceTime(shift.endTime), code: shift.travelSupportItemNumber || "Travel", quantity: shift.travelKilometres, unit: "km", source: "Service Agreement Rate", amount: Math.round(shift.travelKilometres * shift.travelRatePerKilometre * 100) / 100, review: true }];
   });
   const subtotal = Math.round(lines.reduce((total, line) => total + line.amount, 0) * 100) / 100;
   return { lines, serviceCount: Object.values(selectedServices).filter(Boolean).length, quantity: lines.reduce((total, line) => total + line.quantity, 0), subtotal, gst: 0, total: subtotal, reviewCount: lines.filter((line) => line.review).length };
@@ -1419,7 +1427,10 @@ function getSuggestedRateDraft(service: NativeBillingRecords["shifts"][number], 
   const agreementMatch = agreementItems.find((item) => item.supportItemId && item.supportItemId === ndisMatch?.id)
     || agreementItems.find((item) => textMatchScore(`${service.supportType} ${service.title}`, `${item.supportItemNumber} ${item.supportItemName}`) > 0)
     || agreementItems[0];
-  if (agreementMatch) return { ...getDefaultRateDraft(), source: "service_agreement", itemId: agreementMatch.id, ndisSupportItemId: agreementMatch.supportItemId || ndisMatch?.id || "" };
+  if (agreementMatch) {
+    const item = findAgreementServiceItem(agreementMatch, getNdisItemsForServiceDate(getBillingServiceDate(service), records.supportItems, records.pricingVersions), records);
+    return { ...getDefaultRateDraft(), source: "service_agreement", itemId: agreementMatch.id, ndisSupportItemId: item?.id || "" };
+  }
   if (ndisMatch) return { ...getDefaultRateDraft(), itemId: ndisMatch.id, ndisSupportItemId: ndisMatch.id };
   return getDefaultRateDraft();
 }
@@ -1434,20 +1445,19 @@ function findAgreementNdisMatch(code: string, name: string, records: NativeBilli
   return ranked[0]?.score > 0 ? ranked[0].item : undefined;
 }
 
+function findAgreementServiceItem(agreement: NativeBillingRecords["agreementItems"][number], items: NativeBillingRecords["supportItems"], records: NativeBillingRecords) {
+  const linked = records.supportItems.find((item) => item.id === agreement.supportItemId);
+  const matches = items.filter((item) => item.supportItemNumber === agreement.supportItemNumber);
+  if (linked) {
+    return matches.find((item) => item.id === linked.id)
+      || matches.find((item) => item.stateOrRegion === linked.stateOrRegion && item.remoteType === linked.remoteType && item.claimType === linked.claimType);
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 function getActiveNdisItemsForService(service: NativeBillingRecords["shifts"][number], records: NativeBillingRecords) {
-  const serviceDate = service.startTime.slice(0, 10);
-  const activeVersionIds = new Set(records.pricingVersions.filter((version) =>
-    version.status === "active"
-      && (!version.effectiveFrom || version.effectiveFrom <= serviceDate)
-      && (!version.effectiveTo || version.effectiveTo >= serviceDate)
-  ).map((version) => version.id));
   const suggestedOrder = new Map(matchNdisSupportItems(service, records.supportItems, records.pricingVersions).map((match, index) => [match.item.id, index]));
-  return records.supportItems
-    .filter((item) => activeVersionIds.has(item.pricingVersionId)
-      && typeof item.priceLimit === "number"
-      && item.priceLimit > 0
-      && (!item.effectiveFrom || item.effectiveFrom <= serviceDate)
-      && (!item.effectiveTo || item.effectiveTo >= serviceDate))
+  return getNdisItemsForServiceDate(getBillingServiceDate(service), records.supportItems, records.pricingVersions)
     .sort((left, right) => (suggestedOrder.get(left.id) ?? 999) - (suggestedOrder.get(right.id) ?? 999)
       || left.supportItemNumber.localeCompare(right.supportItemNumber));
 }

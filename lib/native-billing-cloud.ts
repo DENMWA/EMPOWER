@@ -14,6 +14,7 @@ import { isPresentationModeEnabled } from "@/lib/presentation-mode";
 import { getCurrentOrganisationId, getCurrentUserId, supabaseRequest, supabaseRpc } from "@/lib/supabase-rest";
 import type { StaffRecord } from "@/lib/staff-records";
 import { tenantStorageKey } from "@/lib/tenant-storage";
+import { readNdisPricingPages } from "@/lib/ndis-pricing-pages";
 
 type CloudRow = Record<string, unknown>;
 let syncQueue = Promise.resolve();
@@ -60,8 +61,8 @@ export async function loadTenantNativeBillingRecords(clients: ClientRecord[], st
     supabaseRequest<CloudRow[]>("support_shifts", { query: "select=*&order=start_time.desc" }),
     supabaseRequest<CloudRow[]>("shift_staff", { query: "select=*" }),
     supabaseRequest<CloudRow[]>("shift_notes", { query: "select=*" }),
-    supabaseRequest<CloudRow[]>("ndis_pricing_versions", { query: "select=*&order=effective_from.desc" }),
-    supabaseRequest<CloudRow[]>("ndis_support_items", { query: "select=*&order=support_item_number.asc" }),
+    readNdisPricingPages((offset, limit) => supabaseRequest<CloudRow[]>("ndis_pricing_versions", { query: `select=*&order=effective_from.desc,id.asc&offset=${offset}&limit=${limit}` })),
+    readNdisPricingPages((offset, limit) => supabaseRequest<CloudRow[]>("ndis_support_items", { query: `select=*&order=support_item_number.asc,id.asc&offset=${offset}&limit=${limit}` })),
     supabaseRequest<CloudRow[]>("service_agreements", { query: "select=*&order=created_at.desc" }),
     supabaseRequest<CloudRow[]>("service_agreement_items", { query: "select=*&order=created_at.desc" }),
     supabaseRequest<CloudRow[]>("native_invoices", { query: "select=*&order=created_at.desc" }),
@@ -205,7 +206,7 @@ async function syncNativeBillingRecordsToCloud(records: NativeBillingRecords) {
     location: shift.location || null,
     start_time: shift.startTime,
     end_time: shift.endTime,
-    timezone: "Australia/Sydney",
+    timezone: shift.timezone || "Australia/Sydney",
     status: shift.status,
     recurrence_rule: shift.recurrenceRule || null,
     staffing_ratio: shift.staffingRatio || "1:1",
@@ -308,6 +309,7 @@ function toShift(row: CloudRow, clientNames: Map<string, string>, staffNames: Ma
     location: asString(row.location),
     startTime: asString(row.start_time),
     endTime: asString(row.end_time),
+    timezone: asString(row.timezone) || undefined,
     status: asString(row.status) as SupportShift["status"],
     recurrenceRule: asString(row.recurrence_rule),
     noteRecordId: shiftNotes.get(id) || "",
