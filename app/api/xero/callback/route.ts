@@ -1,11 +1,15 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { cookieOptions, flowCookie, open, redirectUri, returnCookie, seal, settingsPath } from "@/lib/xero-payroll-server";
+import { cookieOptions, flowCookie, isRosterRelease, open, returnCookie, seal, settingsPath, xeroRedirectUri } from "@/lib/xero-payroll-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const redirectUri = xeroRedirectUri();
+  if (!redirectUri || (isRosterRelease() && new URL(request.url).origin !== new URL(redirectUri).origin)) {
+    return NextResponse.json({ error: "Xero is not configured for this Preview." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
   const jar = cookies();
   const params = new URL(request.url).searchParams;
   const flow = jar.get(flowCookie)?.value;

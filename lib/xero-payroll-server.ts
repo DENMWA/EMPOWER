@@ -1,6 +1,9 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 
-export const redirectUri = "https://www.empowernotes.org/api/xero/callback";
+const productionRedirectUri = "https://www.empowernotes.org/api/xero/callback";
+const releasePreviewRedirectUri = "https://empower-git-release-roster-core-dennismwangy-3717s-projects.vercel.app/api/xero/callback";
+const rosterPilotDatabase = "https://zszaxthnldhxcrutredp.supabase.co";
+export const rosterPilotOrganisation = "89548377-5894-4b5f-95d2-2b2236bc1613";
 export const settingsPath = "/admin/settings";
 export const flowCookie = "empower_xero_flow";
 export const returnCookie = "empower_xero_return";
@@ -10,7 +13,21 @@ export class XeroError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 
-export const configured = () => Boolean(process.env.XERO_CLIENT_ID && process.env.XERO_CLIENT_SECRET);
+export function isRosterRelease(env: NodeJS.ProcessEnv = process.env) {
+  return env.VERCEL_GIT_COMMIT_REF === "release/roster-core";
+}
+
+export function xeroRedirectUri(env: NodeJS.ProcessEnv = process.env) {
+  if (!isRosterRelease(env)) return productionRedirectUri;
+  if (env.VERCEL_ENV !== "preview" || env.XERO_PAYROLL_PILOT !== "true" ||
+      env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, "") !== rosterPilotDatabase ||
+      !env.SUPABASE_SERVICE_ROLE_KEY?.trim() || env.XERO_REDIRECT_URI !== releasePreviewRedirectUri) {
+    return null;
+  }
+  return releasePreviewRedirectUri;
+}
+
+export const configured = () => Boolean(xeroRedirectUri() && process.env.XERO_CLIENT_ID?.trim() && process.env.XERO_CLIENT_SECRET?.trim());
 export const isId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 
@@ -105,4 +122,16 @@ export async function payroll<T>(path: string, token: string, tenant: string): P
   const response = await xero(`/payroll.xro/1.0/${path}`, token, tenant);
   if (!response.ok) throw new XeroError("Xero Payroll is unavailable. Check the organisation's payroll setup and Payroll Admin access.", 502);
   return await response.json() as T;
+}
+
+export async function verifyRosterPilotDemo(token: string, tenant: string) {
+  if (!isRosterRelease()) return;
+  if (!isId(tenant)) throw new XeroError("Xero did not identify the connected organisation.", 502);
+  const response = await xero("/api.xro/2.0/Organisation", token, tenant);
+  if (!response.ok) throw new XeroError("Reconnect Xero to verify the Australian Demo Company.", 502);
+  const { Organisations } = await response.json() as { Organisations?: Array<{ IsDemoCompany?: boolean; CountryCode?: string; Version?: string }> };
+  const demo = Array.isArray(Organisations) && Organisations.length === 1 ? Organisations[0] : null;
+  if (!demo || demo.IsDemoCompany !== true || (demo.CountryCode || demo.Version) !== "AU") {
+    throw new XeroError("This Preview only supports Demo Company (AU).", 403);
+  }
 }
