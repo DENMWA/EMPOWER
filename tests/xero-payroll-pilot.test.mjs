@@ -34,6 +34,7 @@ function load(path, modules = {}, fetch = () => assert.fail("Unexpected network 
 }
 
 const actualServer = load("lib/xero-payroll-server.ts");
+const timesheetValidation = load("lib/xero-timesheet-validation.ts", { "@/lib/xero-payroll-server": actualServer });
 const reviewedPay = load("lib/xero-reviewed-payroll.ts", { "@/lib/xero-payroll-server": actualServer });
 const timeline = load("lib/roster-payroll-timeline.ts", {
   "@/lib/roster-payroll-export": load("lib/roster-payroll-export.ts")
@@ -72,6 +73,7 @@ function fakePayroll(options = {}) {
     "next/headers": {},
     "next/server": nextServer,
     "@/lib/xero-reviewed-payroll": reviewedPay,
+    "@/lib/xero-timesheet-validation": timesheetValidation,
     "@/lib/roster-payroll-timeline": timeline,
     "@/lib/security/server-access": { verifyServerAccess: async () => ({
       allowed: true, organisationId: options.org ?? org, role: options.role ?? "owner", userId: user
@@ -89,7 +91,15 @@ function fakePayroll(options = {}) {
       ] } } : { Employees: [{ EmployeeID: employee, Status: "ACTIVE", PayrollCalendarID: options.noCalendar ? null : calendar }] },
       xero: async (path, _token, _tenant, init) => {
         calls.push(["xero", path, init]);
+        if (path.startsWith("/payroll.xro/2.0/Timesheets?")) {
+          assert.equal(new URL(path, root).searchParams.get("filter"), `employeeId==${employee}`);
+          if (options.unavailableHistory) return Response.json({ problem: { detail: "Could not read timesheets" } }, { status: 403 });
+          return Response.json({ timesheets: (options.history ?? []).map((endDate) => ({ employeeID: employee, endDate })) });
+        }
         if (options.ambiguous) return new Response(null, { status: 503 });
+        if (init?.method === "POST" && options.rejection) {
+          return Response.json(options.rejection, { status: 400, headers: { "xero-correlation-id": id(10) } });
+        }
         if (init?.method === "POST") draftLines = JSON.parse(init.body).timesheetLines;
         return Response.json({ timesheet: { timesheetID: draftId, status: "Draft", employeeID: employee, payrollCalendarID: calendar,
           timesheetLines: options.readbackMismatch && !init ? [] : draftLines } });
@@ -221,7 +231,7 @@ test("preview is read-only; one draft sends separate same-date earnings lines an
   assert.equal(preview.lines.length, 2);
   assert.equal((await pilot.post({ action: "send", fingerprint: preview.fingerprint })).status, 409);
   assert.equal((await pilot.post({ action: "send", fingerprint: "stale", confirmed: true })).status, 409);
-  assert.ok(pilot.calls.every(([kind, path]) => kind !== "xero" && path !== "rpc/reserve_reviewed_xero_payroll_export"));
+  assert.ok(pilot.calls.every(([kind, path, init]) => (kind !== "xero" || !init) && path !== "rpc/reserve_reviewed_xero_payroll_export"));
   const args = { action: "send", fingerprint: preview.fingerprint, confirmed: true };
   assert.deepEqual(await (await pilot.post(args)).json(), { draftId, linesVerified: true });
   assert.equal((await pilot.post(args)).status, 409);
@@ -277,7 +287,8 @@ test("multi-worker shifts and employees without a payroll calendar never send", 
     const preview = await (await pilot.post({ action: "preview" })).json();
     if (config.multiple) assert.match(preview.error, /unresolved/);
     const result = await pilot.post({ action: "send", fingerprint: preview.fingerprint, confirmed: true });
-    assert.equal(result.status, config.multiple ? 409 : 422);
+    assert.equal(config.multiple ? result.status : (await pilot.post({ action: "preview" })).status, config.multiple ? 409 : 422);
+    if (config.noCalendar) assert.equal(result.status, 409);
     assert.ok(pilot.calls.every(([kind, path]) => kind !== "xero" && path !== "rpc/reserve_reviewed_xero_payroll_export"));
   }
 });
@@ -294,7 +305,7 @@ test("pay categories, balanced allocations and explicit review cannot be bypasse
   const preview = await (await pilot.post({ action: "preview" })).json();
   pilot.changeRate();
   assert.equal((await pilot.post({ action: "send", fingerprint: preview.fingerprint, confirmed: true })).status, 409);
-  assert.ok(pilot.calls.every(([kind, path]) => kind !== "xero" && path !== "rpc/reserve_reviewed_xero_payroll_export"));
+  assert.ok(pilot.calls.every(([kind, path, init]) => (kind !== "xero" || !init) && path !== "rpc/reserve_reviewed_xero_payroll_export"));
 });
 
 test("unapproved and special work are held for the accountant; a readback mismatch cannot resend", async () => {
@@ -320,7 +331,47 @@ test("an unconfirmed send is left for reconciliation rather than automatically r
   assert.equal(response.status, 502);
   assert.match((await response.json()).error, /reconciliation/);
   assert.equal((await pilot.post(args)).status, 409);
-  assert.equal(pilot.calls.filter(([kind]) => kind === "xero").length, 1);
+  assert.equal(pilot.calls.filter(([kind, , init]) => kind === "xero" && init?.method === "POST").length, 1);
   assert.ok(pilot.calls.every(([, , , init]) => init?.method !== "DELETE"));
+});
+
+test("preview blocks a period before an existing timesheet and fails closed if Xero history is unavailable", async () => {
+  for (const [config, status, message] of [
+    [{ history: ["2026-01-04T00:00:00", "2026-01-12T00:00:00"] }, 409, /ending 2026-01-12/],
+    [{ unavailableHistory: true }, 502, /HTTP 403; Could not read timesheets/]
+  ]) {
+    const pilot = fakePayroll(config);
+    const response = await pilot.post({ action: "preview" });
+    assert.equal(response.status, status);
+    assert.match((await response.json()).error, message);
+    assert.ok(pilot.calls.every(([kind, path, init]) => (kind !== "xero" || !init) && path !== "rpc/reserve_reviewed_xero_payroll_export"));
+  }
+});
+
+test("send rechecks history if a timesheet appeared after preview", async () => {
+  const history = ["2026-01-04"];
+  const pilot = fakePayroll({ history });
+  const { fingerprint } = await (await pilot.post({ action: "preview" })).json();
+  assert.ok(fingerprint);
+  history.push("2026-01-11");
+  const response = await pilot.post({ action: "send", fingerprint, confirmed: true });
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /ending 2026-01-11/);
+  assert.ok(pilot.calls.every(([kind, path, init]) => (kind !== "xero" || !init) && path !== "rpc/reserve_reviewed_xero_payroll_export"));
+});
+
+test("a definitive Xero rejection keeps its field, reason and reference, but not raw payloads or credentials", async () => {
+  const pilot = fakePayroll({ rejection: { problem: { invalidFields: [
+    { name: "StartDate", reason: "Not a valid start date" },
+    { name: "EarningsRateID", reason: "Check owner@example.invalid and Bearer synthetic-access-token" }
+  ], invalidObjects: [{ privateDetails: "not for display" }] } } });
+  const { fingerprint } = await (await pilot.post({ action: "preview" })).json();
+  const response = await pilot.post({ action: "send", fingerprint, confirmed: true });
+  assert.equal(response.status, 422);
+  const { error } = await response.json();
+  assert.match(error, /HTTP 400; StartDate: Not a valid start date/);
+  assert.match(error, /reference 0059ee4c/);
+  assert.doesNotMatch(error, /example\.invalid|synthetic-access-token|not for display/);
+  assert.equal(pilot.calls.filter(([kind, path, , init]) => kind === "db" && path === "xero_payroll_exports" && init?.method === "DELETE").length, 1);
 });
 

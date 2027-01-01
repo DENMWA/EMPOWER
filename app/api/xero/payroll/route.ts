@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { verifyServerAccess } from "@/lib/security/server-access";
 import { buildPayrollTimeline, type TimelineClock } from "@/lib/roster-payroll-timeline";
 import { hourlyPayItems, reviewEarnings, type XeroEarningsRate } from "@/lib/xero-reviewed-payroll";
+import { assertXeroTimesheetOrder, xeroTimesheetProblem } from "@/lib/xero-timesheet-validation";
 import {
   accessToken, connection, cookieOptions, db, exchange, flowCookie, getAuthorisedPilotConnection, isId, open,
   payroll, pilotOrganisationId, pilotRedirectUri, requireAustralianDemo, returnCookie, seal, xero, XeroError
@@ -159,11 +160,7 @@ export async function POST(request: Request) {
       if (!employees.some((item) => item.id === draft.choice.employee)) throw new XeroError("Choose an active Xero employee.");
       const earnings = reviewEarnings(draft.rows, rates, body.mapping, body.allocations);
       const fingerprint = createHash("sha256").update(JSON.stringify({ draft, earnings, org, user, tenant: current.tenant_id })).digest("hex");
-      if (body.action === "preview") return ok({
-        fingerprint, lines: earnings.lines, paidMinutes: earnings.lines.reduce((s, line) => s + line.minutes, 0),
-        unpaidMinutes: earnings.reviewedShifts.reduce((s, line) => s + line.unpaid, 0)
-      });
-      if (body.fingerprint !== fingerprint || body.confirmed !== true) {
+      if (body.action === "send" && (body.fingerprint !== fingerprint || body.confirmed !== true)) {
         throw new XeroError("Approved hours or pay items changed. Review the preview again before sending.", 409);
       }
       const employee = await payroll<{ Employees?: Employee[] }>("Employees/" + draft.choice.employee, token, current.tenant_id);
@@ -172,6 +169,11 @@ export async function POST(request: Request) {
       if (!isId(calendar) || calendar === "00000000-0000-0000-0000-000000000000") {
         throw new XeroError("This Xero employee needs a payroll calendar before a draft can be sent.", 422);
       }
+      await assertXeroTimesheetOrder((path) => xero(path, token, current.tenant_id), draft.choice.employee, draft.choice.start);
+      if (body.action === "preview") return ok({
+        fingerprint, lines: earnings.lines, paidMinutes: earnings.lines.reduce((s, line) => s + line.minutes, 0),
+        unpaidMinutes: earnings.reviewedShifts.reduce((s, line) => s + line.unpaid, 0)
+      });
       return ok(await sendDraft(org, user, current.tenant_id, token, calendar, draft, earnings));
     }
     throw new XeroError("Choose a Xero payroll action.");
@@ -310,8 +312,9 @@ async function sendDraft(org: string, user: string, tenant: string, token: strin
       })
     });
     if ([400, 401, 403, 422, 429].includes(response.status)) {
+      const problem = await xeroTimesheetProblem(response);
       await db("xero_payroll_exports", match, { method: "DELETE" });
-      throw new XeroError("Xero rejected the draft. Check the employee pay period, earnings rate and existing timesheets in Xero.", 422);
+      throw new XeroError(`Xero rejected the draft (${problem}).`, 422);
     }
     const result = response.ok ? await response.json() as { timesheet?: Timesheet } : null;
     const saved = result?.timesheet;
