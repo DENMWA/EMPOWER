@@ -242,7 +242,8 @@ async function createDiff(config: DbConfig, draftId: string) {
 
 export async function readOfficialNdisPrices(source: Buffer, filename: string, versionId: string, effectiveFrom: string) {
   if (!isEffectiveDate(effectiveFrom)) throw new Error("Enter the catalogue effective date.");
-  const rows = await parseNdisCatalogueRows(source, filename);
+  const numericCells = new WeakMap<string[], Set<number>>();
+  const rows = await parseNdisCatalogueRows(source, filename, numericCells);
   const headers = rows[0]?.map((value) => value.replace(/^\uFEFF/, "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim()) || [];
   const column = (...labels: string[]) => headers.findIndex((header) => labels.includes(header));
   const code = column("support item number", "support item ref", "support item code", "item number");
@@ -277,10 +278,18 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
   });
   if (code < 0 || name < 0 || unit < 0 || (!priceColumns.length && !hasSplitHeaders)) throw new Error("The official catalogue format changed and needs developer review.");
   const cell = (row: string[], index: number) => (row[index] || "").trim();
-  function readLimit(value: string) {
-    const text = value.replace(/[$,\s]/g, "");
-    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
-    const price = Number(text);
+  function readLimit(row: string[], index: number) {
+    const value = cell(row, index);
+    if (numericCells.get(row)?.has(index)) {
+      // Excel can serialize a cent value a few floating-point steps off its decimal value.
+      if (!/^\d+(?:\.\d+)?$/.test(value)) return null;
+      const price = Number(value);
+      const cents = Math.round(price * 100);
+      const tolerance = Math.min(1e-9, 4 * Number.EPSILON * price);
+      return Number.isSafeInteger(cents) && cents > 0 && Math.abs(price - cents / 100) <= tolerance ? cents / 100 : null;
+    }
+    if (!/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(value)) return null;
+    const price = Number(value.replace(/[$,]/g, ""));
     return Number.isFinite(price) && price > 0 ? price : null;
   }
   const items = rows.slice(1).flatMap((row) => {
@@ -299,17 +308,21 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
         metadata: { source: "official-ndis-monitor", sourcePriceColumn: column.label, ...(registrationPricing ? { registrationPricing } : {}) }
     });
     if (useRegistrationPricing) {
+      // These four supports have no published cap. Never create an automatic rate or unit.
+      if (/^01_82[12]_0138_1_1(?:_ADL)?$/.test(cell(row, code))
+        && splitColumns.every(({ registered, unregistered }) => !cell(row, registered) && /^N\/A$/i.test(cell(row, unregistered)))
+        && priceColumns.every(({ index }) => !cell(row, index))) return [];
       return splitColumns.flatMap(({ band, registered, unregistered }) => {
         const high = cell(row, registered);
         const low = cell(row, unregistered);
         const shared = priceColumns.filter((column) => column.label === band || column.label === `${band} price limit`)
-          .map((column) => readLimit(cell(row, column.index))).filter((rate) => rate !== null);
+          .map((column) => readLimit(row, column.index)).filter((rate) => rate !== null);
         const column = { region: band === "national" ? "National" : null, remoteType: band === "national" ? "non_remote" : band.replace(" ", "_"), label: headers[registered] };
         if (!high && !low && shared.length === 1) return [makeItem(column, shared[0], { kind: "common" })];
         if (!high && !low) return [];
         if (/^n\/?a$/i.test(high) && /^n\/?a$/i.test(low)) return [];
-        const registeredLimit = readLimit(high);
-        const unregisteredLimit = readLimit(low);
+        const registeredLimit = readLimit(row, registered);
+        const unregisteredLimit = readLimit(row, unregistered);
         if (registeredLimit === null || (unregisteredLimit === null && !/^n\/?a$/i.test(low))
           || (unregisteredLimit !== null && unregisteredLimit > registeredLimit) || shared.some((rate) => rate !== registeredLimit)) {
           throw new Error(`Unclear January registration rates for ${cell(row, code)} (${band}). Review the official source.`);

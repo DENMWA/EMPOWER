@@ -151,6 +151,27 @@ test("January parsing preserves registration columns, common prices and explicit
   const parse = (csv) => readOfficialNdisPrices(Buffer.from(csv), "draft-test.csv", "january", "2027-01-01");
   const { items } = await parse(fixture);
   assert.equal(items.length, 9);
+  const held = ["821", "822"].flatMap((id) => ["", "_ADL"].map((suffix) =>
+    `01_${id}_0138_1_1${suffix},Unpriced,WK,,,,N/A,N/A,N/A`));
+  assert.equal((await parse([fixture, ...held].join("\n"))).items.length, 9);
+  await assert.rejects(parse(fixture + "\n" + held[0].replace("821", "823")), /Unclear January/);
+  await assert.rejects(parse(fixture + "\n" + held[0].replace("WK,", "WK,100")), /Unclear January/);
+  for (const value of ["311.79000000000002", "311.791", "-311.79", "31$1.79"]) {
+    await assert.rejects(parse(fixture.replace("311.79", value)), /Unclear January/);
+  }
+  async function workbook(value, numeric = true) {
+    const zip = new JSZip();
+    const xml = fixture.replace("Very Remote Unregistered", "Very Remote Unregistered,Registration Group").split("\n").map((line, i) => "<row>" + line.split(",").map((entry, j) => {
+      const ref = String.fromCharCode(65 + j) + (i + 1);
+      if (ref === "D3" && numeric) return `<c r="${ref}"><v>${value}</v></c>`;
+      return `<c r="${ref}" t="inlineStr"><is><t>${ref === "D3" ? value : entry}</t></is></c>`;
+    }).join("") + "</row>").join("");
+    zip.file("xl/worksheets/sheet1.xml", `<worksheet><sheetData>${xml}</sheetData></worksheet>`);
+    return readOfficialNdisPrices(await zip.generateAsync({ type: "nodebuffer" }), "test.xlsx", "january", "2027-01-01");
+  }
+  assert.equal((await workbook("311.79000000000002")).items[3].price_limit, 311.79);
+  await assert.rejects(workbook("311.79000000000002", false), /Unclear January/);
+  await assert.rejects(workbook("311.791"), /Unclear January/);
   assert.equal(items[0].metadata.registrationPricing.unregisteredLimit, 130.77);
   assert.equal(items[1].metadata.registrationPricing.unregisteredLimit, 183.08);
   assert.equal(items[2].metadata.registrationPricing.unregisteredLimit, 196.16);
@@ -179,6 +200,11 @@ test("January requires the verified shared catalogue and matching registration e
   assert.equal(quote([{ ...evidence, registrationGroup: "0138" }]), null);
   assert.equal(quote([evidence, { ...evidence, status: "registered" }]), null);
   assert.equal(quote([evidence], [jan], differentiated, "2027-01-16"), null);
+  const checks = [evidence, { ...evidence, status: "registered", effectiveFrom: "2027-01-16", effectiveTo: "2027-01-31" }];
+  assert.equal(quote(checks, [jan], differentiated, "2027-01-15"), 130.77);
+  assert.equal(quote(checks, [jan], differentiated, "2027-01-16"), 163.46);
+  assert.equal(quote([{ ...evidence, status: "pending" }]), null);
+  assert.equal(quote([{ ...evidence, status: "registered", registrationGroup: "0137" }]), null);
   assert.equal(quote([evidence]), 130.77);
   assert.equal(quote([{ ...evidence, status: "registered" }]), 163.46);
   assert.equal(quote([evidence], [jan], { ...differentiated, registrationPricing: { kind: "differentiated", unregisteredLimit: null } }), null);
@@ -197,6 +223,17 @@ test("January draft cannot bypass registration pricing with manual rates and lea
     agreements: [agreement], invoices: [earlier], supportItems: [price], pricingVersions: [jan]
   };
   const selection = { shiftId: "new-shift", supportItemId: price.id, rateSource: "ndis_catalogue", approved: true };
+  for (const rateSource of ["manual", "service_agreement"]) {
+    const lower = await billingFixture({ ...fixture,
+      agreementItems: [{ id: "lower", unitType: "hour", status: "active", agreedRate: 100, serviceAgreementId: agreement.id, supportItemNumber: price.supportItemNumber }],
+      registrationChecks: [{ registrationGroup: "0125", status: "registered", effectiveFrom: "2027-01-01", effectiveTo: "2027-01-31" }]
+    });
+    const choice = { ...selection, rateSource, manualRate: 100, agreementItemId: "lower" };
+    assert.match(lower.createInvoiceFromServices([{ ...choice, approved: false }], [], undefined, true).error, /Approve/);
+    const draft = lower.createInvoiceFromServices([choice], [{ id: "evidence" }], undefined, true);
+    assert.equal(draft.error, "");
+    assert.equal(draft.invoice.totalAmount, 200);
+  }
   const unverified = await billingFixture(fixture);
   assert.match(unverified.createInvoiceFromServices([selection], [], undefined, true).error, /provider's registration/);
   const billing = await billingFixture({ ...fixture, registrationChecks: [
@@ -213,3 +250,35 @@ test("January draft cannot bypass registration pricing with manual rates and lea
   assert.equal(JSON.stringify(billing.getNativeBillingRecords().invoices.find((invoice) => invoice.id === "existing")), JSON.stringify(earlier));
 });
 
+test("a January draft and exports retain December and January weekday service rates", async () => {
+  const code = "01_400_0104_1_1";
+  const dates = ["2026-12-31", "2027-01-04"];
+  const shifts = dates.map((day) => ({
+    id: day, startTime: day + "T00:00:00Z", endTime: day + "T01:00:00Z", timezone: "Australia/Sydney",
+    status: "completed", serviceAgreementId: "a", participantId: "fixture", participantName: "Synthetic"
+  }));
+  const base = { supportItemNumber: code, unitType: "hour", claimType: "", remoteType: "non_remote", priceLimit: 79.60 };
+  const billing = await billingFixture({
+    shifts, agreements: [{ id: "a", invoiceRecipientType: "plan_managed", startDate: dates[0], endDate: dates[1], invoiceRecipientName: "Fixture", invoiceRecipientEmail: "test@example.invalid" }],
+    pricingVersions: [{ ...versions[1], effectiveTo: dates[0], status: "superseded" },
+      { id: "jan", scope: "platform", status: "active", effectiveFrom: "2027-01-01", registrationPricingVerified: true }],
+    supportItems: [{ ...base, id: "dec-item", pricingVersionId: "new" }, { ...base, id: "jan-item", pricingVersionId: "jan",
+      registrationPricing: { kind: "differentiated", unregisteredLimit: 74.82 } }],
+    registrationChecks: [{ registrationGroup: "0104", status: "unregistered", effectiveFrom: "2027-01-01", effectiveTo: "2027-01-31" }]
+  });
+  const result = billing.createInvoiceFromServices(dates.map((shiftId, i) => ({
+    shiftId, supportItemId: i ? "jan-item" : "dec-item", rateSource: "ndis_catalogue", approved: true
+  })), [], undefined, true);
+  assert.equal(result.error, "");
+  assert.equal(result.invoice.totalAmount, 154.42);
+  const csv = billing.buildInvoiceCsv(result.invoice, result.lines);
+  const { createInvoicePdf } = await load("lib/invoice-pdf.ts", { "node:zlib": await import("node:zlib") }, { TextEncoder });
+  const pdf = Buffer.from(createInvoicePdf(result.invoice, result.lines, { organisationName: "Fixture" })).toString();
+  assert.ok(pdf.includes("$154.42"));
+  for (const [i, rate] of [79.60, 74.82].entries()) {
+    assert.equal(result.lines[i].serviceDate, dates[i]);
+    assert.equal(result.lines[i].rate, rate);
+    assert.ok(csv.split("\n").some((line) => line.includes(dates[i]) && line.includes(String(rate))));
+    assert.ok(pdf.includes("$" + rate.toFixed(2)));
+  }
+});
