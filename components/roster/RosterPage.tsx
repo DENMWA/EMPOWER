@@ -31,6 +31,7 @@ import {
   markRosterShiftCancelled,
   markRosterShiftNoteCompleted,
   markRosterShiftVacant,
+  assignManualRosterCover,
   getShiftAssignedWorkers,
   saveRosterShifts,
   type RosterFilters as RosterFiltersType,
@@ -270,15 +271,19 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
     }
   }
 
-  function assignRecommendedWorker(shiftId: string, worker: { id: string; name: string }) {
-    const updatedShifts = shifts.map((shift) => shift.id === shiftId ? {
-      ...shift,
-      workerId: worker.id,
-      workerName: worker.name,
-      assignedWorkers: [worker],
-      status: "Scheduled" as const
-    } : shift);
-    updateActive(updatedShifts, shiftId);
+  function assignRecommendedWorker(shiftId: string, worker: { id: string; name: string }, replacedId?: string) {
+    const current = shifts.find((shift) => shift.id === shiftId);
+    if (!current) return;
+    const updated = assignManualRosterCover(current, worker, replacedId);
+    if (updated === current) {
+      setSyncMessage("This assignment could not be changed. Refresh the roster and check the selected worker or vacancy.");
+      return;
+    }
+    if (getRosterShiftConflicts(updated, shifts).some(({ workerId }) => workerId === worker.id)) {
+      setSyncMessage("This worker is already rostered during this shift.");
+      return;
+    }
+    updateActive(shifts.map((shift) => shift.id === shiftId ? updated : shift), shiftId);
   }
 
   function startReplacementWorkflow(shiftId: string) {

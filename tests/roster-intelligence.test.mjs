@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import ts from "typescript";
 
 const source = (file) => readFile(path.join(process.cwd(), file), "utf8");
 
@@ -109,19 +110,19 @@ test("roster service locations are optional, tenant scoped and filterable", asyn
   assert.match(page, /replacementShiftId/);
   assert.match(page, /shiftPrefill/);
   assert.match(page, /planningOffsetWeeks/);
-  assert.match(page, /Roster sheet navigator/);
-  assert.match(page, /Move calendar roster by week/);
+  assert.match(page, /Plan ahead from this week/);
+  assert.match(page, /Go to date/);
   assert.match(page, /max="52"/);
   assert.match(page, /fortnight/);
   assert.match(page, /quarter/);
   assert.match(page, /year/);
   assert.match(page, /getTenantStaffInvites/);
-  assert.match(page, /Roster coverage colours/);
+  assert.match(page, /Blue: Assigned/);
   assert.match(page, /keepRosterSheetOpenAfterSave/);
   assert.match(page, /The shift remains visible here but workers will not see it until the workspace save succeeds/);
   assert.doesNotMatch(page, /setShifts\(shifts\)/);
   assert.match(page, /rosterSheetShifts/);
-  assert.match(page, /shifts=\{rosterSheetShifts\}/);
+  assert.match(page, /getRosterRangeShifts\(shifts, selectedDate, view\)/);
   assert.match(page, /downloadRoster/);
   assert.match(page, /Download PDF roster/);
   assert.match(page, /slugifyFilename\(organisationName\).*roster-\$\{view\}.*\.pdf/);
@@ -142,24 +143,65 @@ test("vacant roster shifts are supported by the database save function", async (
   assert.match(sql, /jsonb_array_elements\(coalesce\(roster_assignments, '\[\]'::jsonb\)\)/);
 });
 
-test("replacement offers are expiring, single-use and omit client information", async () => {
-  const [send, respond, sql] = await Promise.all([
+test("manual cover does not expose any legacy offer action", async () => {
+  const [send, respond, panel] = await Promise.all([
     source("app/api/roster/replacement-offers/route.ts"),
     source("app/api/roster/replacement-offers/respond/route.ts"),
-    source("supabase/roster-intelligence.sql")
+    source("components/roster/RosterIntelligencePanel.tsx")
   ]);
-  assert.match(send, /randomBytes\(32\)/);
-  assert.match(send, /10 \* 60 \* 1000/);
-  assert.match(send, /No client or clinical information/);
-  assert.doesNotMatch(send, /participantName|diagnos|progress.note/i);
-  assert.match(respond, /status=eq\.pending/);
-  assert.match(respond, /now conflicts with another assignment/);
-  assert.match(respond, /export async function POST/);
-  assert.match(respond, /The roster will not change until you submit/);
-  assert.doesNotMatch(send, /answer=yes|answer=no/);
-  assert.match(sql, /token_hash text not null unique/);
-  assert.match(sql, /enable row level security/);
-  assert.match(sql, /current_user_organisation_id/);
+  assert.doesNotMatch(panel, /replacement-offers|Send Y\/N offer/);
+  const load = (code) => import("data:text/javascript," + encodeURIComponent(ts.transpileModule(code, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  }).outputText));
+  const [issue, reply] = await Promise.all([load(send), load(respond)]);
+  assert.equal(issue.POST().status, 410);
+  assert.equal(reply.GET().status, 410);
+  assert.equal(reply.POST().status, 410);
+});
+
+test("manual cover replaces one worker, fills only a vacant slot and preserves signed work", async () => {
+  const roster = await source("lib/roster.ts");
+  const cover = roster.slice(roster.indexOf("export function getShiftSignOffStatus"), roster.indexOf("export function getShiftStaffLabel"));
+  const { assignManualRosterCover } = await import("data:text/javascript," + encodeURIComponent(ts.transpileModule(cover, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  }).outputText));
+  const first = { id: "first", name: "First" }, second = { id: "second", name: "Second" }, coverWorker = { id: "cover", name: "Cover" };
+  const shift = { id: "shift", participantId: "participant", workerId: first.id, workerName: first.name, status: "Scheduled", staffingRatio: "2:1", assignedWorkers: [first, second] };
+  const changed = assignManualRosterCover(shift, coverWorker, first.id);
+  assert.deepEqual(changed, { ...shift, workerId: coverWorker.id, workerName: coverWorker.name, assignedWorkers: [coverWorker, second] });
+  assert.equal(assignManualRosterCover(shift, coverWorker), shift);
+  assert.equal(assignManualRosterCover(shift, second, first.id), shift);
+  assert.equal(assignManualRosterCover(shift, coverWorker, "missing"), shift);
+  assert.deepEqual(assignManualRosterCover({ ...shift, assignedWorkers: [first] }, coverWorker).assignedWorkers, [first, coverWorker]);
+  const started = { ...shift, actualStartTime: "09:00" };
+  assert.equal(assignManualRosterCover(started, coverWorker, first.id), started);
+  const route = await source("app/api/roster/shifts/route.ts");
+  const upsert = route.slice(route.indexOf("async function upsertShift"), route.indexOf("function serviceHeaders"));
+  assert.doesNotMatch(upsert, /actual_start_time:|actual_end_time:|shift_signed_off_by:/);
+  const page = await source("components/roster/RosterPage.tsx");
+  assert.match(page, /getRosterShiftConflicts\(updated, shifts\)\.some\(\(\{ workerId \}\) => workerId === worker\.id\)/);
+});
+
+test("manual roster release preview cannot connect to Xero even with credentials", async () => {
+  const code = await source("lib/xero-payroll-server.ts");
+  const { configured } = await import("data:text/javascript," + encodeURIComponent(ts.transpileModule(code, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  }).outputText));
+  const env = { XERO_CLIENT_ID: "test-id", XERO_CLIENT_SECRET: "test-secret", XERO_PAYROLL_ENABLED: "true",
+    VERCEL_GIT_COMMIT_REF: "release/roster-core" };
+  const old = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  try {
+    Object.assign(process.env, env);
+    assert.equal(configured(), false);
+    process.env.VERCEL_GIT_COMMIT_REF = "main";
+    delete process.env.XERO_PAYROLL_ENABLED;
+    assert.equal(configured(), false);
+  } finally {
+    for (const [name, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
 
 test("availability writes derive tenant authority in the database", async () => {
@@ -293,6 +335,6 @@ test("providers can choose built-in, imported or manual rostering workflows", as
   assert.match(page, /getRosteringMode/);
   assert.match(page, /Import roster CSV/);
   assert.match(page, /parseRosterCsv/);
-  assert.match(page, /manual mode/i);
+  assert.match(page, /rosteringMode === "manual"/);
   assert.match(page, /Add manual shift/);
 });

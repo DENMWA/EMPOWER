@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "release/roster-core": false
+    }
+  },
   "crons": [
     {
       "path": "/api/cron/platform-health",

@@ -1,11 +1,13 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { cookieOptions, flowCookie, open, redirectUri, returnCookie, seal, settingsPath } from "@/lib/xero-payroll-server";
+import { configured, cookieOptions, flowCookie, open, redirectUri, returnCookie, seal, settingsPath } from "@/lib/xero-payroll-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  if (!configured()) return NextResponse.json({ error: "Xero Payroll is not enabled." },
+    { status: 404, headers: { "Cache-Control": "no-store" } });
   const jar = cookies();
   const params = new URL(request.url).searchParams;
   const flow = jar.get(flowCookie)?.value;

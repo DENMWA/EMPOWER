@@ -10,7 +10,9 @@ export class XeroError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 
-export const configured = () => Boolean(process.env.XERO_CLIENT_ID && process.env.XERO_CLIENT_SECRET);
+export const configured = () => process.env.VERCEL_GIT_COMMIT_REF !== "release/roster-core" &&
+  process.env.XERO_PAYROLL_ENABLED === "true" &&
+  Boolean(process.env.XERO_CLIENT_ID?.trim() && process.env.XERO_CLIENT_SECRET?.trim());
 export const isId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 
