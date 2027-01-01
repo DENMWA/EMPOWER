@@ -3,8 +3,8 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { verifyServerAccess } from "@/lib/security/server-access";
 import {
-  accessToken, configured, connection, cookieOptions, db, exchange, flowCookie, isId, isRosterRelease, open,
-  payroll, returnCookie, rosterPilotOrganisation, seal, verifyRosterPilotDemo, xero, xeroRedirectUri, XeroError
+  accessToken, configured, connection, cookieOptions, db, exchange, flowCookie, isId, open,
+  payroll, redirectUri, returnCookie, seal, xero, XeroError
 } from "@/lib/xero-payroll-server";
 
 export const runtime = "nodejs";
@@ -54,13 +54,10 @@ async function authorised(request: Request) {
   if (!["owner", "admin", "sole_provider"].includes(access.role)) {
     throw new XeroError("Organisation-wide administrator access is required for Xero payroll.", 403);
   }
-  if (isRosterRelease() && access.organisationId !== rosterPilotOrganisation) {
-    throw new XeroError("Xero is available only to BRICS Test on this Preview.", 403);
-  }
   return access;
 }
 
-async function connect(org: string, user: string, redirectUri: string) {
+async function connect(org: string, user: string) {
   const jar = cookies();
   let flow: { code: string; user: string; org: string; expires: number };
   try { flow = open(jar.get(returnCookie)?.value || "", "return"); }
@@ -74,23 +71,13 @@ async function connect(org: string, user: string, redirectUri: string) {
   if (!isId(claims.authentication_event_id)) throw new XeroError("Xero did not identify the organisation approval.", 502);
   const response = await xero("/connections?authEventId=" + claims.authentication_event_id, tokens.access);
   if (!response.ok) throw new XeroError("Xero organisations could not be loaded.", 502);
-  type XeroConnection = { id: string; tenantId: string; tenantName: string; tenantType: string };
-  let choices = await response.json() as XeroConnection[];
-  if (isRosterRelease() && Array.isArray(choices) && !choices.length) {
-    const existing = await xero("/connections", tokens.access);
-    if (!existing.ok) throw new XeroError("Xero organisations could not be loaded.", 502);
-    choices = await existing.json() as XeroConnection[];
-  }
-  const selected = Array.isArray(choices) && choices.length === 1 ? choices[0] : undefined;
-  if (selected?.tenantType !== "ORGANISATION" || !isId(selected.id) || !isId(selected.tenantId)) {
+  const choices = await response.json() as Array<{ id: string; tenantId: string; tenantName: string; tenantType: string }>;
+  const selected = choices[0];
+  if (choices.length !== 1 || selected.tenantType !== "ORGANISATION" || !isId(selected.id) || !isId(selected.tenantId)) {
     throw new XeroError("Reconnect and authorise exactly one Xero organisation.");
-  }
-  if (isRosterRelease() && selected.tenantName !== "Demo Company (AU)") {
-    throw new XeroError("Select only Demo Company (AU).", 403);
   }
   const prior = await connection(org);
   if (prior && prior.tenant_id !== selected.tenantId) throw new XeroError("Disconnect the current Xero organisation before connecting another.", 409);
-  await verifyRosterPilotDemo(tokens.access, selected.tenantId);
   await payroll("Employees?page=1", tokens.access, selected.tenantId);
   const values = {
     organisation_id: org, tenant_id: selected.tenantId, connection_id: selected.id,
@@ -119,11 +106,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const { organisationId: org, userId: user } = await authorised(request);
-    const redirectUri = xeroRedirectUri();
-    if (!configured() || !redirectUri) throw new XeroError("Xero is not configured.", 503);
-    if (isRosterRelease() && new URL(request.url).origin !== new URL(redirectUri).origin) {
-      throw new XeroError("Open the stable roster release Preview to use Xero.", 403);
-    }
+    if (!configured()) throw new XeroError("Xero is not configured.", 503);
     const body = await request.json().catch(() => null);
     if (body?.action === "begin") {
       const state = randomBytes(32).toString("base64url");
@@ -131,28 +114,17 @@ export async function POST(request: Request) {
       const url = new URL("https://login.xero.com/identity/connect/authorize");
       url.search = new URLSearchParams({
         response_type: "code", client_id: process.env.XERO_CLIENT_ID!, redirect_uri: redirectUri, state,
-        scope: isRosterRelease()
-          ? "offline_access accounting.settings.read payroll.employees.read payroll.settings.read payroll.timesheets"
-          : "offline_access payroll.employees.read payroll.settings.read payroll.timesheets"
+        scope: "offline_access payroll.employees.read payroll.settings.read payroll.timesheets"
       }).toString();
       return ok({ url: url.href });
     }
     if (body?.action === "connect") {
-      await connect(org, user, redirectUri);
+      await connect(org, user);
       return ok({ connected: true });
     }
     const current = await connection(org);
     if (!current) throw new XeroError("Connect Xero first.", 409);
-    if (isRosterRelease()) {
-      if (current.tenant_name !== "Demo Company (AU)") {
-        throw new XeroError("Connect Demo Company (AU) before using payroll on this Preview.", 403);
-      }
-      if (body?.action === "disconnect") {
-        throw new XeroError("Manage the shared demo connection from the roster pilot Preview.", 403);
-      }
-    }
     const token = await accessToken(current);
-    await verifyRosterPilotDemo(token, current.tenant_id);
     if (body?.action === "disconnect") {
       const response = await xero("/connections/" + current.connection_id, token, undefined, { method: "DELETE" });
       if (!response.ok && response.status !== 404) throw new XeroError("Xero could not disconnect this organisation.", 502);

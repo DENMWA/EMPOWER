@@ -178,6 +178,30 @@ test("manual cover replaces one worker, fills only a vacant slot and preserves s
   const route = await source("app/api/roster/shifts/route.ts");
   const upsert = route.slice(route.indexOf("async function upsertShift"), route.indexOf("function serviceHeaders"));
   assert.doesNotMatch(upsert, /actual_start_time:|actual_end_time:|shift_signed_off_by:/);
+  const page = await source("components/roster/RosterPage.tsx");
+  assert.match(page, /getRosterShiftConflicts\(updated, shifts\)\.some\(\(\{ workerId \}\) => workerId === worker\.id\)/);
+});
+
+test("manual roster release preview cannot connect to Xero even with credentials", async () => {
+  const code = await source("lib/xero-payroll-server.ts");
+  const { configured } = await import("data:text/javascript," + encodeURIComponent(ts.transpileModule(code, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  }).outputText));
+  const env = { XERO_CLIENT_ID: "test-id", XERO_CLIENT_SECRET: "test-secret", XERO_PAYROLL_ENABLED: "true",
+    VERCEL_GIT_COMMIT_REF: "release/roster-core" };
+  const old = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  try {
+    Object.assign(process.env, env);
+    assert.equal(configured(), false);
+    process.env.VERCEL_GIT_COMMIT_REF = "main";
+    delete process.env.XERO_PAYROLL_ENABLED;
+    assert.equal(configured(), false);
+  } finally {
+    for (const [name, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
 
 test("availability writes derive tenant authority in the database", async () => {

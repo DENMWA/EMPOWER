@@ -279,6 +279,10 @@ export function RosterPage({ initialView = "calendar" }: { initialView?: "calend
       setSyncMessage("This assignment could not be changed. Refresh the roster and check the selected worker or vacancy.");
       return;
     }
+    if (getRosterShiftConflicts(updated, shifts).some(({ workerId }) => workerId === worker.id)) {
+      setSyncMessage("This worker is already rostered during this shift.");
+      return;
+    }
     updateActive(shifts.map((shift) => shift.id === shiftId ? updated : shift), shiftId);
   }
 
