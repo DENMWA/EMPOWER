@@ -6,7 +6,7 @@ const maxWorksheets = 12;
 const maxRows = 20_000;
 const maxColumns = 160;
 
-export async function parseNdisCatalogueRows(source: Buffer, filename: string) {
+export async function parseNdisCatalogueRows(source: Buffer, filename: string, numericCells?: WeakMap<string[], Set<number>>) {
   if (/\.csv$/i.test(filename)) return selectCatalogueTable(parseCsv(source.toString("utf8")));
   if (!/\.xlsx$/i.test(filename)) throw new Error("The NDIS catalogue must be a CSV or XLSX file.");
 
@@ -25,7 +25,7 @@ export async function parseNdisCatalogueRows(source: Buffer, filename: string) {
     if (!file) continue;
     const xml = await file.async("string");
     if (Buffer.byteLength(xml, "utf8") > maxWorksheetXmlBytes) throw new Error("An XLSX worksheet is too large to process safely.");
-    const rows = parseWorksheet(xml, sharedStrings);
+    const rows = parseWorksheet(xml, sharedStrings, numericCells);
     const candidate = locateCatalogueHeader(rows);
     if (candidate.score > bestScore) {
       bestRows = rows.slice(candidate.index);
@@ -47,10 +47,11 @@ async function readSharedStrings(workbook: JSZip) {
   );
 }
 
-function parseWorksheet(xml: string, sharedStrings: string[]) {
+function parseWorksheet(xml: string, sharedStrings: string[], numericCells?: WeakMap<string[], Set<number>>) {
   const document = parseXml(xml);
   return Array.from(document.getElementsByTagName("row")).slice(0, maxRows).map((row) => {
     const values: string[] = [];
+    const numeric = new Set<number>();
     Array.from(row.getElementsByTagName("c")).slice(0, maxColumns).forEach((cell) => {
       const reference = cell.getAttribute("r") || "";
       const column = columnIndex(reference);
@@ -58,9 +59,12 @@ function parseWorksheet(xml: string, sharedStrings: string[]) {
       const type = cell.getAttribute("t") || "";
       const raw = cell.getElementsByTagName("v")[0]?.textContent || "";
       const inline = Array.from(cell.getElementsByTagName("t")).map((text) => text.textContent || "").join("");
+      if ((!type || type === "n") && raw) numeric.add(column);
       values[column] = type === "s" ? sharedStrings[Number(raw)] || "" : type === "inlineStr" ? inline : raw;
     });
-    return values.map((value) => String(value || "").trim());
+    const result = values.map((value) => String(value || "").trim());
+    numericCells?.set(result, numeric);
+    return result;
   }).filter((row) => row.some(Boolean));
 }
 
