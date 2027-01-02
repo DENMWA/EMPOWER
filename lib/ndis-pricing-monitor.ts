@@ -2,8 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { DOMParser } from "@xmldom/xmldom";
 import { parseNdisCatalogueRows } from "@/lib/ndis-catalogue-parser";
 import { readNdisPricingPages } from "@/lib/ndis-pricing-pages";
-import { NDIS_REGISTRATION_PRICING_START } from "@/lib/ndis-registration-pricing";
+import { NDIS_REGISTRATION_PRICING_START, ndisRegistrationGroup } from "@/lib/ndis-registration-pricing";
 
+// A changed edition needs fresh review, even if it reuses the same special identifier.
+const JANUARY_2027_V13 = "7a973d5786f6a8ca854ed0b16415b28ad93b64356ad9b6d1a21fb193f4b3d7e3";
 const OFFICIAL_PAGE = "https://www.ndis.gov.au/providers/pricing-and-payments/pricing/what-support-catalogue";
 const CURRENT_CATALOGUE_FALLBACK = "https://www.ndis.gov.au/media/8038/download?attachment";
 const ALLOWED_HOSTS = new Set(["www.ndis.gov.au", "ndis.gov.au"]);
@@ -60,7 +62,7 @@ export async function checkOfficialNdisPricing(config: DbConfig) {
   }
   const imported = await importCatalogueDraft(config, source, filename, sourceUrl.toString(), effectiveFrom);
   await createDiff(config, imported.versionId);
-  return saveMonitor(config, { checkedAt, pageChecksum, status: "draft_ready", alertStatus: "open", detail: `${imported.itemCount} official price rows imported as a draft. Review the comparison before publishing.`, detectedDownloadUrl: sourceUrl.toString(), detectedFilename: filename, detectedChecksum: checksum, draftVersionId: imported.versionId });
+  return saveMonitor(config, { checkedAt, pageChecksum, status: "draft_ready", alertStatus: "open", detail: `${imported.itemCount} official price rows imported as a draft. ${imported.reviewNotice}Review the comparison before publishing.`, detectedDownloadUrl: sourceUrl.toString(), detectedFilename: filename, detectedChecksum: checksum, draftVersionId: imported.versionId });
 }
 
 export async function importOfficialNdisPricingUpload(config: DbConfig, file: File, effectiveFrom: string) {
@@ -91,7 +93,7 @@ export async function importOfficialNdisPricingUpload(config: DbConfig, file: Fi
     pageChecksum: sha256(Buffer.from(OFFICIAL_PAGE)),
     status: "draft_ready",
     alertStatus: "open",
-    detail: `${imported.itemCount} official price rows imported as a draft from the owner-supplied NDIA catalogue. Review the comparison before publishing.`,
+    detail: `${imported.itemCount} official price rows imported as a draft from the owner-supplied NDIA catalogue. ${imported.reviewNotice}Review the comparison before publishing.`,
     detectedDownloadUrl: OFFICIAL_PAGE,
     detectedFilename: file.name,
     detectedChecksum: checksum,
@@ -195,15 +197,19 @@ async function saveMonitor(config: DbConfig, value: any) { const body = { id: "o
 
 async function importCatalogueDraft(config: DbConfig, source: Buffer, filename: string, sourceUrl: string, effectiveFrom: string) {
   const versionId = randomUUID();
-  const { items, sourceRows } = await readOfficialNdisPrices(source, filename, versionId, effectiveFrom);
+  const { items, sourceRows, held } = await readOfficialNdisPrices(source, filename, versionId, effectiveFrom);
+  const reviewNotice = held.length
+    ? "Bereavement (0127) held from billing in all three regions pending special payment review. "
+    : "";
+  const summary = { rows: items.length, sourceRows, ...(held.length ? { numericPairs: items.length + held.length, held } : {}) };
   const headersDb = dbHeaders(config);
   const importMethod = filename.toLowerCase().endsWith(".xlsx") ? "automatic_official_ndis_xlsx" : "automatic_official_ndis_csv";
-  const version = await fetch(`${config.url}/rest/v1/ndis_pricing_versions`, { method: "POST", headers: headersDb, body: JSON.stringify({ id: versionId, organisation_id: null, version_name: `Official NDIS pricing effective ${effectiveFrom}`, effective_from: effectiveFrom, source_name: "National Disability Insurance Agency", source_url: sourceUrl, source_filename: filename, import_method: importMethod, checksum: sha256(source), status: "draft", import_summary: { rows: items.length, sourceRows }, validation_warnings: ["Developer review and explicit publication are required."] }) });
+  const version = await fetch(`${config.url}/rest/v1/ndis_pricing_versions`, { method: "POST", headers: headersDb, body: JSON.stringify({ id: versionId, organisation_id: null, version_name: `Official NDIS pricing effective ${effectiveFrom}`, effective_from: effectiveFrom, source_name: "National Disability Insurance Agency", source_url: sourceUrl, source_filename: filename, import_method: importMethod, checksum: sha256(source), status: "draft", import_summary: summary, validation_warnings: ["Developer review and explicit publication are required.", reviewNotice.trim()].filter(Boolean) }) });
   if (!version.ok) throw new Error("The platform pricing draft could not be saved.");
   for (let i = 0; i < items.length; i += 500) { const response = await fetch(`${config.url}/rest/v1/ndis_support_items`, { method: "POST", headers: headersDb, body: JSON.stringify(items.slice(i, i + 500)) }); if (!response.ok) throw new Error("The platform support prices could not be saved."); }
   const completed = await fetch(`${config.url}/rest/v1/ndis_pricing_import_jobs`, { method: "POST", headers: headersDb, body: JSON.stringify({ organisation_id: null, import_method: importMethod, source_url: sourceUrl, source_filename: filename, status: "completed", started_at: new Date().toISOString(), completed_at: new Date().toISOString(), result_pricing_version_id: versionId }) });
   if (!completed.ok) throw new Error("The catalogue rows were saved, but the import could not be marked complete.");
-  return { versionId, itemCount: items.length };
+  return { versionId, itemCount: items.length, reviewNotice };
 }
 async function readSupportItems(config: DbConfig, versionId: string) {
   const headers = dbHeaders(config);
@@ -292,6 +298,9 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
     const price = Number(value.replace(/[$,]/g, ""));
     return Number.isFinite(price) && price > 0 ? price : null;
   }
+  const held: { identifier: string; group: string; unit: string; region: string; registered: number; unregistered: string; status: string }[] = [];
+  const januaryEdition = useRegistrationPricing && sha256(source) === JANUARY_2027_V13;
+  const groupNumber = column("registration group number");
   const items = rows.slice(1).flatMap((row) => {
     if (!cell(row, code) || !cell(row, name) || /^(y|yes|true)$/i.test(cell(row, quote)) || /quotable/i.test(cell(row, itemType))) return [];
     const rowStart = catalogueDate(cell(row, start));
@@ -308,6 +317,18 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
         metadata: { source: "official-ndis-monitor", sourcePriceColumn: column.label, ...(registrationPricing ? { registrationPricing } : {}) }
     });
     if (useRegistrationPricing) {
+      // Keep special payments in the reviewed import record only, never in selectable support items.
+      if (cell(row, code) === "Bereavement") {
+        if (!januaryEdition || effectiveFrom !== "2027-01-01" || cell(row, groupNumber) !== "0127" || unitCode !== "MON"
+          || !splitColumns.every(({ registered, unregistered }) => readLimit(row, registered) === 104.45 && cell(row, unregistered) === "N/A")) {
+          throw new Error("Unverified Bereavement payment. Review the official workbook and eligibility rules.");
+        }
+        for (const { band, registered, unregistered } of splitColumns) {
+          held.push({ identifier: cell(row, code), group: cell(row, groupNumber), unit: unitCode, region: band,
+            registered: readLimit(row, registered)!, unregistered: cell(row, unregistered), status: "held_for_special_payment_review" });
+        }
+        return [];
+      }
       // These four supports have no published cap. Never create an automatic rate or unit.
       if (/^01_82[12]_0138_1_1(?:_ADL)?$/.test(cell(row, code))
         && splitColumns.every(({ registered, unregistered }) => !cell(row, registered) && /^N\/A$/i.test(cell(row, unregistered)))
@@ -339,10 +360,18 @@ export async function readOfficialNdisPrices(source: Buffer, filename: string, v
   });
   if (!items.length) throw new Error("No positive support prices were found in the official catalogue.");
   if (useRegistrationPricing) {
+    if (januaryEdition && (held.length !== 3 || items.length !== 2373 || rows.length - 1 !== 998)) {
+      throw new Error("January v1.3 source counts changed. Review the complete workbook.");
+    }
+    if (items.some((item) => !/^\d{2}_\d+_\d{4}_\d+_\d+(?:_[A-Za-z0-9]+)*$/.test(item.support_item_number)
+      || ("registrationPricing" in item.metadata && (item.metadata.registrationPricing as Record<string, unknown>).kind === "differentiated"
+        && !ndisRegistrationGroup(item.support_item_number)))) {
+      throw new Error("Unknown January support identifier. Review the official source.");
+    }
     const keys = items.map((item) => `${item.support_item_number}|${item.remote_type}`);
     if (new Set(keys).size !== keys.length) throw new Error("January catalogue contains ambiguous duplicate support prices.");
   }
-  return { items, sourceRows: rows.length - 1 };
+  return { items, sourceRows: rows.length - 1, held };
 }
 
 function catalogueDate(value: string) {

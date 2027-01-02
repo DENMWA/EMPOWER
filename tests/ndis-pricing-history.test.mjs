@@ -151,6 +151,10 @@ test("January parsing preserves registration columns, common prices and explicit
   const parse = (csv) => readOfficialNdisPrices(Buffer.from(csv), "draft-test.csv", "january", "2027-01-01");
   const { items } = await parse(fixture);
   assert.equal(items.length, 9);
+  for (const invalid of ["Bereavement", "BereavementX", "INVALID", "04_102_0125_6_1_X2"]) {
+    await assert.rejects(parse(fixture.replace("04_102_0125_6_1", invalid)), /Unverified Bereavement|Unknown January/);
+  }
+  await assert.rejects(parse(fixture.replace("01_019_0120_1_1", "Other")), /Unknown January/);
   const held = ["821", "822"].flatMap((id) => ["", "_ADL"].map((suffix) =>
     `01_${id}_0138_1_1${suffix},Unpriced,WK,,,,N/A,N/A,N/A`));
   assert.equal((await parse([fixture, ...held].join("\n"))).items.length, 9);
@@ -280,5 +284,41 @@ test("a January draft and exports retain December and January weekday service ra
     assert.equal(result.lines[i].rate, rate);
     assert.ok(csv.split("\n").some((line) => line.includes(dates[i]) && line.includes(String(rate))));
     assert.ok(pdf.includes("$" + rate.toFixed(2)));
+  }
+});
+
+if (process.env.NDIS_JANUARY_V13_XLSX) test("reviewed January workbook keeps special payments out of selectable rates", async () => {
+  const parser = await load("lib/ndis-catalogue-parser.ts", { jszip: { default: JSZip }, "@xmldom/xmldom": { DOMParser } }, { Buffer });
+  const { importOfficialNdisPricingUpload } = await load("lib/ndis-pricing-monitor.ts", {
+    "node:crypto": crypto, "@xmldom/xmldom": { DOMParser }, "@/lib/ndis-catalogue-parser": parser,
+    "@/lib/ndis-pricing-pages": await load("lib/ndis-pricing-pages.ts"),
+    "@/lib/ndis-registration-pricing": await load("lib/ndis-registration-pricing.ts")
+  }, { Buffer, fetch: mockRest });
+  const writes = {};
+  async function mockRest(url, options) {
+    const table = new URL(url).pathname.split("/").pop();
+    if (!options.body) return Response.json([]);
+    const body = JSON.parse(options.body);
+    (writes[table] ??= []).push(...[body].flat());
+    return Response.json([body]);
+  }
+  const path = process.env.NDIS_JANUARY_V13_XLSX;
+  const file = new File([await readFile(path)], path.split(/[\\/]/).pop());
+  const config = { url: "https://fixture.invalid", serviceKey: "fixture" };
+  await importOfficialNdisPricingUpload(config, file, "2027-01-01");
+  const [draft] = writes.ndis_pricing_versions;
+  assert.equal(draft.status, "draft");
+  assert.equal(draft.checksum, "7a973d5786f6a8ca854ed0b16415b28ad93b64356ad9b6d1a21fb193f4b3d7e3");
+  const { sourceRows, rows, numericPairs, held } = draft.import_summary;
+  assert.deepEqual([sourceRows, rows, numericPairs, held.length], [998, 2373, 2376, 3]);
+  assert.deepEqual(held.map((item) => item.region), ["national", "remote", "very remote"]);
+  assert.ok(held.every((item) => item.identifier === "Bereavement" && item.group === "0127" && item.unit === "MON"
+    && item.registered === 104.45 && item.unregistered === "N/A" && item.status === "held_for_special_payment_review"));
+  assert.match(writes.ndis_pricing_source_monitors[0].detail, /Bereavement/);
+  const items = writes.ndis_support_items;
+  assert.equal(items.length, rows);
+  assert.ok(items.every((item) => item.price_limit > 0 && item.support_item_number !== "Bereavement"));
+  for (const region of ["non_remote", "remote", "very_remote"]) {
+    assert.equal(items.filter((item) => item.remote_type === region).length, 791);
   }
 });

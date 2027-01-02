@@ -46,3 +46,23 @@ Replace its reviewer with the UUID of an authorised staging operator if needed.
 5. Leave the release draft unmerged until this passes using the final workbook
    and the historical catalogue coverage gap is resolved.
 
+
+## January v1.3 special payment review
+
+Run the local upload regression with NDIS_JANUARY_V13_XLSX set to the absolute
+path of the unchanged official workbook and run npm test. It uses a mocked
+REST layer. The December staging script above still uses synthetic January data.
+
+For the 1 January 2027 edition, reconcile 998 current rows to 2,376 numeric
+region pairs. Expect import_summary.rows = 2373 and numericPairs = 2376.
+Inspect import_summary.held for three Bereavement entries (0127, MON, 104.45
+registered, N/A unregistered). These are review evidence only. Do not create
+ordinary invoice lines for them. Confirm the current special-payment procedure
+and eligibility separately. A different workbook containing this identifier
+requires fresh review. The server-side publication rules are unchanged.
+
+Inspect the held entries before any approval. A same-checksum draft created by
+older code may be reused by the duplicate check. Stop if the summary is missing
+or the counts differ. Use a fresh isolated fixture for this test. Keep the 48
+priced legacy region pairs out of automatic suggestions pending eligibility
+review. Never substitute a zero price for an uncapped weekly SIL service.
